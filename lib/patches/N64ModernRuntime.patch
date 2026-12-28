@@ -1,0 +1,567 @@
+diff --git a/librecomp/include/librecomp/files.hpp b/librecomp/include/librecomp/files.hpp
+index 63e3e9d..a434107 100644
+--- a/librecomp/include/librecomp/files.hpp
++++ b/librecomp/include/librecomp/files.hpp
+@@ -9,6 +9,8 @@ namespace recomp {
+     std::ifstream open_input_backup_file(const std::filesystem::path& filepath, std::ios_base::openmode mode = std::ios_base::in);
+     std::ofstream open_output_file_with_backup(const std::filesystem::path& filepath, std::ios_base::openmode mode = std::ios_base::out);
+     bool finalize_output_file_with_backup(const std::filesystem::path& filepath);
++    bool write_file_atomically(const std::filesystem::path& filepath, const void* data, size_t size);
++    bool write_file_with_backup(const std::filesystem::path& filepath, const void* data, size_t size);
+ };
+ 
+ #endif
+diff --git a/librecomp/include/librecomp/game.hpp b/librecomp/include/librecomp/game.hpp
+index 7f1533e..420f6b7 100644
+--- a/librecomp/include/librecomp/game.hpp
++++ b/librecomp/include/librecomp/game.hpp
+@@ -38,6 +38,8 @@ namespace recomp {
+ 
+         void (*on_init_callback)(uint8_t* rdram, recomp_context* context) = nullptr;
+ 
++        bool (*prepare_callback)() = nullptr;
++
+         std::u8string stored_filename() const;
+     };
+     struct Version {
+diff --git a/librecomp/src/ai.cpp b/librecomp/src/ai.cpp
+index 0195f2b..f39af26 100644
+--- a/librecomp/src/ai.cpp
++++ b/librecomp/src/ai.cpp
+@@ -25,5 +25,5 @@ extern "C" void osAiGetLength_recomp(uint8_t* rdram, recomp_context* ctx) {
+ }
+ 
+ extern "C" void osAiGetStatus_recomp(uint8_t* rdram, recomp_context* ctx) {
+-    ctx->r2 = 0x00000000; // Pretend the audio DMAs finish instantly
++    ctx->r2 = static_cast<gpr>(static_cast<int32_t>(ultramodern::get_audio_status()));
+ }
+diff --git a/librecomp/src/files.cpp b/librecomp/src/files.cpp
+index af6f18d..3d3e5d7 100644
+--- a/librecomp/src/files.cpp
++++ b/librecomp/src/files.cpp
+@@ -1,8 +1,59 @@
+ #include "files.hpp"
++#include <cstdio>
++#ifdef _WIN32
++#define WIN32_LEAN_AND_MEAN
++#include <Windows.h>
++#include <io.h>
++#include <fcntl.h>
++#include <share.h>
++#else
++#include <fcntl.h>
++#include <unistd.h>
++#endif
+ 
+ constexpr std::u8string_view backup_suffix = u8".bak";
+ constexpr std::u8string_view temp_suffix = u8".temp";
+ 
++namespace {
++    bool sync_file(const std::filesystem::path& path) {
++#ifdef _WIN32
++        int fd = -1;
++        if (_wsopen_s(&fd, path.c_str(), _O_RDWR | _O_BINARY, _SH_DENYNO, 0) != 0) {
++            return false;
++        }
++        bool synced = _commit(fd) == 0;
++        _close(fd);
++        return synced;
++#else
++        int fd = open(path.c_str(), O_RDONLY);
++        if (fd < 0) {
++            return false;
++        }
++        bool synced = fsync(fd) == 0;
++        close(fd);
++        return synced;
++#endif
++    }
++
++    bool replace_file(const std::filesystem::path& from, const std::filesystem::path& to) {
++#ifdef _WIN32
++        return MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
++#else
++        std::error_code ec;
++        std::filesystem::rename(from, to, ec);
++        if (ec) {
++            return false;
++        }
++        int directory = open(to.parent_path().c_str(), O_RDONLY | O_DIRECTORY);
++        if (directory >= 0) {
++            fsync(directory);
++            close(directory);
++        }
++        return true;
++#endif
++    }
++}
++
+ std::ifstream recomp::open_input_backup_file(const std::filesystem::path& filepath, std::ios_base::openmode mode) {
+     std::filesystem::path backup_path{filepath};
+     backup_path += backup_suffix;
+@@ -42,10 +93,44 @@ bool recomp::finalize_output_file_with_backup(const std::filesystem::path& filep
+             return false;
+         }
+     }
+-    std::filesystem::copy_file(temp_path, filepath, std::filesystem::copy_options::overwrite_existing, ec);
+-    if (ec) {
+-        return false;
++    return sync_file(temp_path) && replace_file(temp_path, filepath);
++}
++
++bool recomp::write_file_atomically(const std::filesystem::path& filepath, const void* data, size_t size) {
++    std::filesystem::path temp_path{filepath};
++    temp_path += temp_suffix;
++    {
++        std::ofstream out{temp_path, std::ios::binary | std::ios::trunc};
++        if (!out.good()) {
++            return false;
++        }
++        out.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
++        out.close();
++        if (!out) {
++            std::error_code ec;
++            std::filesystem::remove(temp_path, ec);
++            return false;
++        }
++    }
++    if (sync_file(temp_path) && replace_file(temp_path, filepath)) {
++        return true;
+     }
++    std::error_code ec;
+     std::filesystem::remove(temp_path, ec);
+-    return true;
++    return false;
++}
++
++bool recomp::write_file_with_backup(const std::filesystem::path& filepath, const void* data, size_t size) {
++    {
++        std::ofstream out = open_output_file_with_backup(filepath, std::ios::binary | std::ios::trunc);
++        if (!out.good()) {
++            return false;
++        }
++        out.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
++        out.close();
++        if (!out) {
++            return false;
++        }
++    }
++    return finalize_output_file_with_backup(filepath);
+ }
+diff --git a/librecomp/src/pi.cpp b/librecomp/src/pi.cpp
+index 62656ad..ab14850 100644
+--- a/librecomp/src/pi.cpp
++++ b/librecomp/src/pi.cpp
+@@ -4,6 +4,14 @@
+ #include <cstring>
+ #include <string>
+ #include <mutex>
++#include <cstdio>
++#ifdef _WIN32
++#include <Windows.h>
++#include <io.h>
++#else
++#include <fcntl.h>
++#include <unistd.h>
++#endif
+ #include "recomp.h"
+ #include "librecomp/addresses.hpp"
+ #include "librecomp/game.hpp"
+@@ -94,6 +102,7 @@ struct {
+     // Used to tell the consumer thread that the saving thread is ready for a file swap.
+     moodycamel::LightweightSemaphore swap_file_ready_sempahore;
+     std::mutex save_buffer_mutex;
++    std::mutex save_file_mutex;
+ } save_context;
+ 
+ const std::u8string save_folder = u8"saves";
+@@ -112,23 +121,21 @@ void set_save_file_path(const std::u8string& subfolder, const std::u8string& nam
+     save_context.save_file_path = save_folder_path / (name + u8".bin");
+ }
+ 
+-void update_save_file() {
+-    bool saving_failed = false;
++bool ultramodern::flush_save() {
++    std::lock_guard file_lock{save_context.save_file_mutex};
++    std::vector<char> snapshot;
+     {
+-        std::ofstream save_file = recomp::open_output_file_with_backup(ultramodern::get_save_file_path(), std::ios_base::binary);
+-
+-        if (save_file.good()) {
+-            std::lock_guard lock{ save_context.save_buffer_mutex };
+-            save_file.write(save_context.save_buffer.data(), save_context.save_buffer.size());
+-        }
+-        else {
+-            saving_failed = true;
+-        }
++        std::lock_guard buffer_lock{save_context.save_buffer_mutex};
++        if (save_context.save_buffer.empty() || save_context.save_file_path.empty()) return false;
++        snapshot.assign(save_context.save_buffer.begin(), save_context.save_buffer.end());
+     }
+-    if (!saving_failed) {
+-        saving_failed = !recomp::finalize_output_file_with_backup(ultramodern::get_save_file_path());
+-    }
+-    if (saving_failed) {
++    try {
++        return recomp::write_file_with_backup(save_context.save_file_path, snapshot.data(), snapshot.size());
++    } catch (...) { return false; }
++}
++
++void update_save_file() {
++    if (!ultramodern::flush_save()) {
+         ultramodern::error_handling::message_box("Failed to write to the save file. Check your file permissions and whether the save folder has been moved to Dropbox or similar, as this can cause issues.");
+     }
+ }
+@@ -160,6 +167,14 @@ void saving_thread_func(RDRAM_ARG1) {
+             save_context.swap_file_ready_sempahore.signal();
+         }
+     }
++
++    bool pending = false;
++    while (save_context.write_sempahore.tryWait()) {
++        pending = true;
++    }
++    if (pending) {
++        ultramodern::flush_save();
++    }
+ }
+ 
+ void save_write_ptr(const void* in, uint32_t offset, uint32_t count) {
+@@ -256,6 +271,7 @@ void ultramodern::change_save_file(const std::u8string& subfolder, const std::u8
+     // Wait until the saving thread indicates it's ready to swap files.
+     save_context.swap_file_ready_sempahore.wait();
+     // Perform the save file swap.
++    std::lock_guard file_lock{save_context.save_file_mutex};
+     set_save_file_path(subfolder, name);
+     read_save_file();
+ }
+@@ -343,6 +359,20 @@ extern "C" void osEPiStartDma_recomp(RDRAM_ARG recomp_context* ctx) {
+     ctx->r2 = 0;
+ }
+ 
++extern "C" void osPiReadIo_recomp(RDRAM_ARG recomp_context * ctx) {
++    const uint32_t physical_addr = k1_to_phys(static_cast<uint32_t>(ctx->r4) | recomp::rom_base);
++    const uint32_t offset = physical_addr - recomp::rom_base;
++    const uint32_t destination = static_cast<uint32_t>(ctx->r5);
++    if (physical_addr < recomp::rom_base || rom.size() < 4 || offset > rom.size() - 4 ||
++        (physical_addr & 3) || (destination & 3) ||
++        destination < 0x80000000u || destination > 0x9FFFFFFCu) {
++        ctx->r2 = static_cast<gpr>(-1);
++        return;
++    }
++    recomp::do_rom_pio(PASS_RDRAM ctx->r5, physical_addr);
++    ctx->r2 = 0;
++}
++
+ extern "C" void osEPiReadIo_recomp(RDRAM_ARG recomp_context * ctx) {
+     OSPiHandle* handle = TO_PTR(OSPiHandle, ctx->r4);
+     uint32_t devAddr = handle->baseAddress | ctx->r5;
+diff --git a/librecomp/src/recomp.cpp b/librecomp/src/recomp.cpp
+index 1200f77..167e420 100644
+--- a/librecomp/src/recomp.cpp
++++ b/librecomp/src/recomp.cpp
+@@ -40,6 +40,7 @@
+ 
+ enum GameStatus {
+     None,
++    Preparing,
+     Running,
+     Quit
+ };
+@@ -539,7 +540,7 @@ void recomp::start_game(const std::u8string& game_id, const std::string& game_mo
+     std::lock_guard<std::mutex> lock(current_game_mutex);
+     current_game_mode_id = game_mode_id;
+     current_game = game_id;
+-    game_status.store(GameStatus::Running);
++    game_status.store(GameStatus::Preparing);
+     game_status.notify_all();
+     mods::set_latest_game_mode_id(game_mode_id);
+ }
+@@ -548,13 +549,22 @@ bool ultramodern::is_game_started() {
+     return game_status.load() != GameStatus::None;
+ }
+ 
++bool ultramodern::is_game_running() {
++    return game_status.load() == GameStatus::Running;
++}
++
+ std::atomic_bool exited = false;
+ moodycamel::LightweightSemaphore graphics_shutdown_ready;
+ 
++bool ultramodern::is_quitting() {
++    return exited.load();
++}
++
+ void ultramodern::quit() {
+     exited.store(true);
+-    GameStatus desired = GameStatus::None;
+-    game_status.compare_exchange_strong(desired, GameStatus::Quit);
++    for (GameStatus waiting : {GameStatus::None, GameStatus::Preparing}) {
++        game_status.compare_exchange_strong(waiting, GameStatus::Quit);
++    }
+     game_status.notify_all();
+     std::lock_guard<std::mutex> lock(current_game_mutex);
+     current_game.reset();
+@@ -703,15 +713,34 @@ bool wait_for_game_started(uint8_t* rdram, recomp_context* context) {
+ 
+     switch (game_status.load()) {
+         // TODO refactor this to allow a project to specify what entrypoint function to run for a give game.
+-        case GameStatus::Running:
++        case GameStatus::Preparing:
+             {
+-                if (!recomp::load_stored_rom(current_game.value())) {
++                std::u8string game_id;
++                {
++                    std::lock_guard<std::mutex> lock(current_game_mutex);
++                    if (!current_game) return false;
++                    game_id = *current_game;
++                }
++
++                auto cancel_start = [] {
++                    GameStatus preparing = GameStatus::Preparing;
++                    game_status.compare_exchange_strong(preparing, GameStatus::None);
++                    return false;
++                };
++                if (!recomp::load_stored_rom(game_id)) {
+                     ultramodern::error_handling::message_box("Error opening stored ROM! Please restart this program.");
++                    return cancel_start();
+                 }
+ 
+-                auto find_it = game_roms.find(current_game.value());
++                auto find_it = game_roms.find(game_id);
+                 const recomp::GameEntry& game_entry = find_it->second;
+ 
++                if (game_entry.prepare_callback && !game_entry.prepare_callback()) {
++                    return cancel_start();
++                }
++                GameStatus preparing = GameStatus::Preparing;
++                if (!game_status.compare_exchange_strong(preparing, GameStatus::Running)) return false;
++
+                 init(rdram, context, game_entry.entrypoint_address);
+                 if (game_entry.on_init_callback) {
+                     game_entry.on_init_callback(rdram, context);
+@@ -765,6 +794,9 @@ bool wait_for_game_started(uint8_t* rdram, recomp_context* context) {
+             return true;
+ 
+         case GameStatus::None:
++            return false;
++
++        case GameStatus::Running:
+             return true;
+     }
+ }
+diff --git a/librecomp/src/ultra_translation.cpp b/librecomp/src/ultra_translation.cpp
+index e0d367e..1062c13 100644
+--- a/librecomp/src/ultra_translation.cpp
++++ b/librecomp/src/ultra_translation.cpp
+@@ -70,7 +70,7 @@ extern "C" void osViSetEvent_recomp(uint8_t * rdram, recomp_context * ctx) {
+ }
+ 
+ extern "C" void osGetCount_recomp(uint8_t * rdram, recomp_context * ctx) {
+-    ctx->r2 = osGetCount();
++    ctx->r2 = static_cast<int32_t>(osGetCount());
+ }
+ 
+ extern "C" void osSetCount_recomp(uint8_t * rdram, recomp_context * ctx) {
+diff --git a/ultramodern/include/ultramodern/config.hpp b/ultramodern/include/ultramodern/config.hpp
+index 2f22456..2f4682a 100644
+--- a/ultramodern/include/ultramodern/config.hpp
++++ b/ultramodern/include/ultramodern/config.hpp
+@@ -12,6 +12,12 @@ namespace ultramodern {
+             Original,
+             Original2x,
+             Auto,
++            Fixed720p,
++            Fixed900p,
++            Fixed1080p,
++            Fixed1440p,
++            Fixed2160p,
++            Fixed4320p,
+             OptionCount
+         };
+         enum class WindowMode {
+@@ -89,6 +95,12 @@ namespace ultramodern {
+             {ultramodern::renderer::Resolution::Original, "Original"},
+             {ultramodern::renderer::Resolution::Original2x, "Original2x"},
+             {ultramodern::renderer::Resolution::Auto, "Auto"},
++            {ultramodern::renderer::Resolution::Fixed720p, "720p"},
++            {ultramodern::renderer::Resolution::Fixed900p, "900p"},
++            {ultramodern::renderer::Resolution::Fixed1080p, "1080p"},
++            {ultramodern::renderer::Resolution::Fixed1440p, "1440p"},
++            {ultramodern::renderer::Resolution::Fixed2160p, "2160p"},
++            {ultramodern::renderer::Resolution::Fixed4320p, "4320p"},
+         });
+ 
+         NLOHMANN_JSON_SERIALIZE_ENUM(ultramodern::renderer::WindowMode, {
+diff --git a/ultramodern/include/ultramodern/ultramodern.hpp b/ultramodern/include/ultramodern/ultramodern.hpp
+index 3b28af3..f8ea3f5 100644
+--- a/ultramodern/include/ultramodern/ultramodern.hpp
++++ b/ultramodern/include/ultramodern/ultramodern.hpp
+@@ -41,6 +41,7 @@ void init_thread_cleanup();
+ // Saving
+ void change_save_file(const std::u8string& subfolder, const std::u8string& name);
+ std::filesystem::path get_save_file_path();
++bool flush_save();
+ 
+ // Thread queues.
+ constexpr PTR(PTR(OSThread)) running_queue = (PTR(PTR(OSThread)))-1;
+@@ -99,6 +100,7 @@ void init_audio();
+ void set_audio_frequency(uint32_t freq);
+ void queue_audio_buffer(RDRAM_ARG PTR(s16) audio_data, uint32_t byte_count);
+ uint32_t get_remaining_audio_bytes();
++uint32_t get_audio_status();
+ 
+ struct audio_callbacks_t {
+     using queue_samples_t = void(int16_t*, size_t);
+@@ -122,7 +124,9 @@ struct gfx_callbacks_t {
+ };
+ 
+ bool is_game_started();
++bool is_game_running();
+ void quit();
++bool is_quitting();
+ void join_event_threads();
+ void join_thread_cleaner_thread();
+ void join_saving_thread();
+diff --git a/ultramodern/src/audio.cpp b/ultramodern/src/audio.cpp
+index 3198be0..3a6afa6 100644
+--- a/ultramodern/src/audio.cpp
++++ b/ultramodern/src/audio.cpp
+@@ -3,6 +3,7 @@
+ #include <cassert>
+ 
+ static uint32_t sample_rate = 48000;
++static uint32_t last_buffer_bytes = 0;
+ 
+ static ultramodern::audio_callbacks_t audio_callbacks;
+ 
+@@ -28,6 +29,9 @@ void ultramodern::queue_audio_buffer(RDRAM_ARG PTR(int16_t) audio_data_, uint32_
+ 
+     // Calculate the number of samples from the number of bytes.
+     uint32_t sample_count = byte_count / sizeof(int16_t);
++    if (sample_count > 0) {
++        last_buffer_bytes = byte_count;
++    }
+ 
+     // Queue the swapped audio data.
+     if (sample_count > 0 && audio_callbacks.queue_samples) {
+@@ -65,3 +69,17 @@ uint32_t ultramodern::get_remaining_audio_bytes() {
+     }
+     return buffered_byte_count;
+ }
++
++uint32_t ultramodern::get_audio_status() {
++    constexpr uint32_t fifo_full = 0x80000000u;
++    constexpr uint32_t dma_busy = 0x40000000u;
++    if (audio_callbacks.get_frames_remaining == nullptr) {
++        return 0;
++    }
++    uint32_t queued_bytes = static_cast<uint32_t>(audio_callbacks.get_frames_remaining() * 2 * sizeof(int16_t));
++    uint32_t status = queued_bytes != 0 ? dma_busy : 0;
++    if (last_buffer_bytes != 0 && queued_bytes > last_buffer_bytes) {
++        status |= fifo_full;
++    }
++    return status;
++}
+diff --git a/ultramodern/src/events.cpp b/ultramodern/src/events.cpp
+index 090cc42..39a11a3 100644
+--- a/ultramodern/src/events.cpp
++++ b/ultramodern/src/events.cpp
+@@ -72,6 +72,7 @@ static struct {
+         void update_vi() {
+             ViState* next_state = get_next_state();
+             const OSViMode* next_mode = next_state->mode;
++            if (next_mode == nullptr) return;
+             const OSViCommonRegs* common_regs = &next_mode->comRegs;
+             const OSViFieldRegs* field_regs = &next_mode->fldRegs[field];
+             PTR(void) framebuffer = osVirtualToPhysical(next_state->framebuffer);
+@@ -178,6 +179,7 @@ extern std::atomic_bool exited;
+ extern moodycamel::LightweightSemaphore graphics_shutdown_ready;
+ 
+ void set_dummy_vi(bool odd);
++static std::atomic_int pending_dummy_frames = 0;
+ 
+ void vi_thread_func() {
+     ultramodern::set_native_thread_name("VI Thread");
+@@ -214,23 +216,28 @@ void vi_thread_func() {
+         total_vis = new_total_vis;
+ 
+         // If the game hasn't started yet, set a dummy VI mode and origin.
+-        if (!ultramodern::is_game_started()) {
++        const bool launcher = !ultramodern::is_game_running();
++        const bool launcher_behind = launcher && pending_dummy_frames.load() >= 2;
++        if (launcher && !launcher_behind) {
+             static bool odd = false;
+             set_dummy_vi(odd);
+             odd = !odd;
+ 
++            pending_dummy_frames++;
+             events_context.action_queue.enqueue(DummyWorkloadAction{events_context.vi.get_next_state()->framebuffer});
+         }
+ 
+         // Queue a screen update for the graphics thread with the current VI register state.
+         // Doing this before the VI update is equivalent to updating the screen after the previous frame's scanout finished.
+-        events_context.action_queue.enqueue(ScreenUpdateAction{ events_context.vi.regs });
++        if (!launcher_behind) {
++            events_context.action_queue.enqueue(ScreenUpdateAction{ events_context.vi.regs });
++        }
+ 
+         // Update VI registers and swap VI modes.
+         events_context.vi.update_vi();
+ 
+         // If the game has started, handle sending VI and AI events.
+-        if (ultramodern::is_game_started()) {
++        if (ultramodern::is_game_running()) {
+             remaining_retraces--;
+             
+             std::lock_guard lock{ events_context.message_mutex };
+@@ -394,6 +401,7 @@ void gfx_thread_func(uint8_t* rdram, moodycamel::LightweightSemaphore* thread_re
+             }
+             else if (const auto* dummy_workload_action = std::get_if<DummyWorkloadAction>(&action)) {
+                 renderer_context->send_dummy_workload(dummy_workload_action->fb_address);
++                pending_dummy_frames--;
+             }
+         }
+     }
+@@ -465,6 +473,7 @@ extern "C" void osViSetMode(RDRAM_ARG PTR(OSViMode) mode_) {
+     ViState* next_state = events_context.vi.get_next_state();
+     next_state->mode = mode;
+     next_state->control = next_state->mode->comRegs.ctrl;
++    next_state->state = 0;
+ }
+ 
+ #define OS_VI_GAMMA_ON          0x0001
+diff --git a/ultramodern/src/input.cpp b/ultramodern/src/input.cpp
+index a170407..0146a59 100644
+--- a/ultramodern/src/input.cpp
++++ b/ultramodern/src/input.cpp
+@@ -72,7 +72,7 @@ static void __osContGetInitData(u8* pattern, OSContStatus *data) {
+             data[controller].status = device_info.connected_pak != ultramodern::input::Pak::None;
+             data[controller].err_no = 0x00;
+ 
+-            *pattern = 1 << controller;
++            *pattern |= 1 << controller;
+         }
+         else {
+             // Mark controller as not connected
+diff --git a/ultramodern/src/timer.cpp b/ultramodern/src/timer.cpp
+index 276301b..a4b690b 100644
+--- a/ultramodern/src/timer.cpp
++++ b/ultramodern/src/timer.cpp
+@@ -129,6 +129,16 @@ void timer_thread(RDRAM_ARG1) {
+             process_timer_action(cur_action);
+         }
+         else {
++            const auto target = ticks_to_timepoint(cur_timer->timestamp);
++            const auto remaining = target - std::chrono::high_resolution_clock::now();
++            if (remaining > std::chrono::milliseconds(2)) {
++                active_timers.insert(cur_timer_);
++                continue;
++            }
++            while (std::chrono::high_resolution_clock::now() < target) {
++                std::this_thread::yield();
++            }
++
+             // Waiting for the timer completed, so send the timer's message to its message queue
+             ultramodern::enqueue_external_message(cur_timer->mq, cur_timer->msg, false, true);
+             // If the timer has a specified interval then reload it with that value

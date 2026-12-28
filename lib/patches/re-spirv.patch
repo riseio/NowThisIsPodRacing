@@ -1,0 +1,28 @@
+diff --git a/re-spirv.cpp b/re-spirv.cpp
+index 26f70e5..8e3728b 100644
+--- a/re-spirv.cpp
++++ b/re-spirv.cpp
+@@ -509,6 +509,7 @@ namespace respv {
+         decorations.clear();
+         phis.clear();
+         listNodes.clear();
++        defaultSwitchOpConstantInt = UINT32_MAX;
+     }
+ 
+     uint32_t Shader::addToList(uint32_t pInstructionIndex, uint32_t pListIndex) {
+@@ -853,7 +854,7 @@ namespace respv {
+     }
+ 
+     bool Shader::empty() const {
+-        return false;
++        return instructions.empty();
+     }
+ 
+     // Optimizer
+@@ -1697,4 +1698,4 @@ namespace respv {
+ 
+         return true;
+     }
+-};
+\ No newline at end of file
++};

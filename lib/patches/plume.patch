@@ -1,0 +1,400 @@
+diff --git a/plume_d3d12.cpp b/plume_d3d12.cpp
+index 2cdcf18..5463eeb 100644
+--- a/plume_d3d12.cpp
++++ b/plume_d3d12.cpp
+@@ -8,6 +8,8 @@
+ #include "plume_d3d12.h"
+ 
+ #include <unordered_set>
++#include <cstdio>
++#include <stdexcept>
+ 
+ #include <dxgi1_5.h>
+ 
+@@ -902,6 +904,11 @@ namespace plume {
+         auto addDescriptor = [&](const RenderDescriptorRange &range, uint32_t descriptorCount) {
+             descriptorTypes.emplace_back(range.type);
+ 
++            if (range.immutableSampler != nullptr) {
++                descriptorHeapIndices.emplace_back(UINT32_MAX);
++                return;
++            }
++
+             bool isDynamicSampler = (range.type == RenderDescriptorRangeType::SAMPLER) && (range.immutableSampler == nullptr);
+             if (isDynamicSampler) {
+                 descriptorHeapIndices.emplace_back(samplerDescriptorCount);
+@@ -1256,6 +1263,8 @@ namespace plume {
+             uint32_t descriptorIndexClamped = std::min(descriptorIndex, descriptorTypeMaxIndex);
+             uint32_t descriptorIndexRelative = (descriptorIndex - descriptorIndexClamped);
+             uint32_t descriptorHeapIndex = descriptorHeapIndices[descriptorIndexClamped];
++            assert(descriptorHeapIndex != UINT32_MAX && "Immutable samplers belong to the pipeline layout.");
++            if (descriptorHeapIndex == UINT32_MAX) return;
+             const D3D12_CPU_DESCRIPTOR_HANDLE cpuHandle = device->samplerHeapAllocator->getCPUHandleAt(samplerAllocation.offset + descriptorHeapIndex + descriptorIndexRelative);
+             device->d3d->CreateSampler(&interfaceSampler->samplerDesc, cpuHandle);
+         }
+@@ -2312,7 +2321,7 @@ namespace plume {
+ 
+         const D3D12_TEXTURE_COPY_LOCATION copyDstLocation = toD3D12(dstLocation);
+         const D3D12_TEXTURE_COPY_LOCATION copySrcLocation = toD3D12(srcLocation);
+-        setSamplePositions(dstLocation.texture);
++        setSamplePositions(dstLocation.texture != nullptr ? dstLocation.texture : srcLocation.texture);
+         d3d->CopyTextureRegion(&copyDstLocation, dstX, dstY, dstZ, &copySrcLocation, (srcBox != nullptr) ? &copyBox : nullptr);
+         resetSamplePositions();
+     }
+@@ -3054,7 +3063,17 @@ namespace plume {
+         psoDesc.pRootSignature = rootSignature->rootSignature;
+         psoDesc.CS.pShaderBytecode = computeShader->d3d.data();
+         psoDesc.CS.BytecodeLength = computeShader->d3d.size();
+-        device->d3d->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&d3d));
++        const HRESULT result = device->d3d->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&d3d));
++        if (FAILED(result) || d3d == nullptr) {
++            if (d3d != nullptr) {
++                d3d->Release();
++                d3d = nullptr;
++            }
++            char message[96];
++            std::snprintf(message, sizeof(message), "D3D12 compute pipeline creation failed: HRESULT=0x%08lX",
++                static_cast<unsigned long>(result));
++            throw std::runtime_error(message);
++        }
+     }
+ 
+     D3D12ComputePipeline::~D3D12ComputePipeline() {
+@@ -3199,7 +3218,13 @@ namespace plume {
+ 
+         psoDesc.InputLayout = { inputElements.data(), UINT(inputElements.size()) };
+ 
+-        device->d3d->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&d3d));
++        const HRESULT result = device->d3d->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&d3d));
++        if (FAILED(result)) {
++            char message[160];
++            std::snprintf(message, sizeof(message), "D3D12 graphics pipeline creation failed: HRESULT=0x%08lX, color targets=%u, pixel shader=%s",
++                static_cast<unsigned long>(result), desc.renderTargetCount, pixelShader ? "yes" : "no");
++            throw std::runtime_error(message);
++        }
+     }
+ 
+     D3D12GraphicsPipeline::~D3D12GraphicsPipeline() {
+diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
+index f1dd503..151ff0f 100644
+--- a/plume_vulkan.cpp
++++ b/plume_vulkan.cpp
+@@ -9,10 +9,12 @@
+ #define VOLK_IMPLEMENTATION 
+ 
+ #include "plume_vulkan.h"
++#include "plume_vulkan_helpers.h"
+ 
+ #include <algorithm>
+ #include <cmath>
+ #include <climits>
++#include <stdexcept>
+ #include <unordered_map>
+ 
+ #if DLSS_ENABLED
+@@ -1209,9 +1211,9 @@ namespace plume {
+         }
+         
+         VkResult res = vkCreateDescriptorSetLayout(device->vk, &setLayoutInfo, nullptr, &vk);
+-        if (res != VK_SUCCESS) {
++        if (res != VK_SUCCESS || vk == VK_NULL_HANDLE) {
+             fprintf(stderr, "vkCreateDescriptorSetLayout failed with error code 0x%X.\n", res);
+-            return;
++            throw std::runtime_error("Vulkan descriptor set layout creation failed");
+         }
+     }
+ 
+@@ -1255,18 +1257,18 @@ namespace plume {
+         setLayoutHandles.clear();
+ 
+         for (uint32_t i = 0; i < desc.descriptorSetDescsCount; i++) {
+-            VulkanDescriptorSetLayout *setLayout = new VulkanDescriptorSetLayout(device, desc.descriptorSetDescs[i]);
+-            descriptorSetLayouts.emplace_back(setLayout);
++            auto setLayout = std::make_unique<VulkanDescriptorSetLayout>(device, desc.descriptorSetDescs[i]);
+             setLayoutHandles.emplace_back(setLayout->vk);
++            descriptorSetLayouts.emplace_back(std::move(setLayout));
+         }
+ 
+         layoutInfo.pSetLayouts = !setLayoutHandles.empty() ? setLayoutHandles.data() : nullptr;
+         layoutInfo.setLayoutCount = uint32_t(setLayoutHandles.size());
+ 
+         VkResult res = vkCreatePipelineLayout(device->vk, &layoutInfo, nullptr, &vk);
+-        if (res != VK_SUCCESS) {
++        if (res != VK_SUCCESS || vk == VK_NULL_HANDLE) {
+             fprintf(stderr, "vkCreatePipelineLayout failed with error code 0x%X.\n", res);
+-            return;
++            throw std::runtime_error("Vulkan pipeline layout creation failed");
+         }
+     }
+ 
+@@ -1275,9 +1277,6 @@ namespace plume {
+             vkDestroyPipelineLayout(device->vk, vk, nullptr);
+         }
+ 
+-        for (VulkanDescriptorSetLayout *setLayout : descriptorSetLayouts) {
+-            delete setLayout;
+-        }
+     }
+ 
+     // VulkanShader
+@@ -1414,6 +1413,23 @@ namespace plume {
+ 
+     // VulkanGraphicsPipeline
+ 
++    static VkSampleLocationsInfoEXT makeSampleLocations(VulkanDevice *device, const RenderMultisampling &sampling, std::vector<VkSampleLocationEXT> &locations) {
++        const float *range = device->sampleLocationProperties.sampleLocationCoordinateRange;
++        const float coordinateSpace = (range[1] - range[0]) / 15.0f;
++        locations.resize(sampling.sampleCount);
++        for (uint32_t i = 0; i < sampling.sampleCount; i++) {
++            locations[i].x = range[0] + (sampling.sampleLocations[i].x + 8) * coordinateSpace;
++            locations[i].y = range[0] + (sampling.sampleLocations[i].y + 8) * coordinateSpace;
++        }
++        VkSampleLocationsInfoEXT info = {};
++        info.sType = VK_STRUCTURE_TYPE_SAMPLE_LOCATIONS_INFO_EXT;
++        info.sampleLocationsPerPixel = VkSampleCountFlagBits(sampling.sampleCount);
++        info.sampleLocationGridSize = { 1, 1 };
++        info.sampleLocationsCount = uint32_t(locations.size());
++        info.pSampleLocations = locations.data();
++        return info;
++    }
++
+     VulkanGraphicsPipeline::VulkanGraphicsPipeline(VulkanDevice *device, const RenderGraphicsPipelineDesc &desc) : VulkanPipeline(device, Type::Graphics) {
+         assert(desc.pipelineLayout != nullptr);
+ 
+@@ -1531,22 +1547,7 @@ namespace plume {
+         VkPipelineSampleLocationsStateCreateInfoEXT sampleLocations = {};
+         const void *multisamplingNext = nullptr;
+         if (desc.multisampling.sampleLocationsEnabled) {
+-            const float *coordinateRange = device->sampleLocationProperties.sampleLocationCoordinateRange;
+-            const float coordinateBase = coordinateRange[0];
+-            const float coordinateSpace = (coordinateRange[1] - coordinateRange[0]) / 15.0f;
+-            sampleLocationVector.resize(desc.multisampling.sampleCount);
+-            for (uint32_t i = 0; i < desc.multisampling.sampleCount; i++) {
+-                const RenderMultisamplingLocation &location = desc.multisampling.sampleLocations[i];
+-                sampleLocationVector[i].x = coordinateBase + (location.x + 8) * coordinateSpace;
+-                sampleLocationVector[i].y = coordinateBase + (location.y + 8) * coordinateSpace;
+-            }
+-
+-            sampleLocationsInfo.sType = VK_STRUCTURE_TYPE_SAMPLE_LOCATIONS_INFO_EXT;
+-            sampleLocationsInfo.sampleLocationsPerPixel = VkSampleCountFlagBits(desc.multisampling.sampleCount);
+-            sampleLocationsInfo.sampleLocationGridSize.width = 1;
+-            sampleLocationsInfo.sampleLocationGridSize.height = 1;
+-            sampleLocationsInfo.sampleLocationsCount = uint32_t(sampleLocationVector.size());
+-            sampleLocationsInfo.pSampleLocations = sampleLocationVector.data();
++            sampleLocationsInfo = makeSampleLocations(device, desc.multisampling, sampleLocationVector);
+ 
+             sampleLocations.sType = VK_STRUCTURE_TYPE_PIPELINE_SAMPLE_LOCATIONS_STATE_CREATE_INFO_EXT;
+             sampleLocations.sampleLocationsEnable = true;
+@@ -2592,6 +2593,7 @@ namespace plume {
+             }
+ 
+             depthReference.attachment = uint32_t(attachments.size());
++            depthAttachmentIndex = depthReference.attachment;
+             depthReference.layout = desc.depthAttachmentReadOnly ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+ 
+             // Upgrade the operations to NONE if supported. Fixes the following validation issue: https://github.com/KhronosGroup/Vulkan-ValidationLayers/issues/2349
+@@ -2609,6 +2611,12 @@ namespace plume {
+             attachments.emplace_back(attachment);
+         }
+ 
++        const RenderMultisampling *sampling = depthAttachment ? &depthAttachment->desc.multisampling :
++            (!colorAttachments.empty() ? &colorAttachments.front()->desc.multisampling : nullptr);
++        if (sampling && sampling->sampleLocationsEnabled) {
++            sampleLocationsInfo = makeSampleLocations(device, *sampling, sampleLocations);
++        }
++
+         VkSubpassDescription subpass = {};
+         subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+         subpass.pColorAttachments = !colorReferences.empty() ? colorReferences.data() : nullptr;
+@@ -3082,7 +3090,7 @@ namespace plume {
+             scissorVector.clear();
+ 
+             for (uint32_t i = 0; i < count; i++) {
+-                scissorVector.emplace_back(VkRect2D{ VkOffset2D{ scissorRects[i].left, scissorRects[i].top }, VkExtent2D{ uint32_t(scissorRects[i].right - scissorRects[i].left), uint32_t(scissorRects[i].bottom - scissorRects[i].top) } });
++                scissorVector.emplace_back(toVulkanScissor(scissorRects[i]));
+             }
+ 
+             if (!scissorVector.empty()) {
+@@ -3091,7 +3099,7 @@ namespace plume {
+         }
+         else {
+             // Single element fast path.
+-            VkRect2D scissor = VkRect2D{ VkOffset2D{ scissorRects[0].left, scissorRects[0].top }, VkExtent2D{ uint32_t(scissorRects[0].right - scissorRects[0].left), uint32_t(scissorRects[0].bottom - scissorRects[0].top) } };
++            VkRect2D scissor = toVulkanScissor(scissorRects[0]);
+             vkCmdSetScissor(vk, 0, 1, &scissor);
+         }
+     }
+@@ -3118,10 +3126,10 @@ namespace plume {
+         if (clearRectsCount > 0) {
+             for (uint32_t i = 0; i < clearRectsCount; i++) {
+                 VkClearRect clearRect;
+-                clearRect.rect.offset.x = clearRects[i].left;
+-                clearRect.rect.offset.y = clearRects[i].top;
+-                clearRect.rect.extent.width = clearRects[i].right - clearRects[i].left;
+-                clearRect.rect.extent.height = clearRects[i].bottom - clearRects[i].top;
++                clearRect.rect = toVulkanClearRect(clearRects[i], width, height);
++                if (clearRect.rect.extent.width == 0 || clearRect.rect.extent.height == 0) {
++                    continue;
++                }
+                 clearRect.baseArrayLayer = 0;
+                 clearRect.layerCount = 1;
+                 rectVector.emplace_back(clearRect);
+@@ -3149,6 +3157,8 @@ namespace plume {
+         thread_local std::vector<VkClearRect> rectVector;
+         clearCommonRectVector(targetFramebuffer->getWidth(), targetFramebuffer->getHeight(), clearRects, clearRectsCount, rectVector);
+ 
++        if (rectVector.empty()) return;
++
+         VkClearAttachment attachment = {};
+         auto &rgba = attachment.clearValue.color.float32;
+         rgba[0] = colorValue.r;
+@@ -3169,6 +3179,8 @@ namespace plume {
+         thread_local std::vector<VkClearRect> rectVector;
+         clearCommonRectVector(targetFramebuffer->getWidth(), targetFramebuffer->getHeight(), clearRects, clearRectsCount, rectVector);
+ 
++        if (rectVector.empty()) return;
++
+         VkClearAttachment attachment = {};
+         attachment.clearValue.depthStencil.depth = depthValue;
+         attachment.clearValue.depthStencil.stencil = stencilValue;
+@@ -3476,6 +3488,21 @@ namespace plume {
+             beginInfo.framebuffer = targetFramebuffer->vk;
+             beginInfo.renderArea.extent.width = targetFramebuffer->width;
+             beginInfo.renderArea.extent.height = targetFramebuffer->height;
++            VkRenderPassSampleLocationsBeginInfoEXT locations = {};
++            VkAttachmentSampleLocationsEXT initial = {};
++            VkSubpassSampleLocationsEXT final = {};
++            if (!targetFramebuffer->sampleLocations.empty()) {
++                initial.attachmentIndex = targetFramebuffer->depthAttachmentIndex;
++                initial.sampleLocationsInfo = targetFramebuffer->sampleLocationsInfo;
++                final.subpassIndex = 0;
++                final.sampleLocationsInfo = targetFramebuffer->sampleLocationsInfo;
++                locations.sType = VK_STRUCTURE_TYPE_RENDER_PASS_SAMPLE_LOCATIONS_BEGIN_INFO_EXT;
++                locations.attachmentInitialSampleLocationsCount = targetFramebuffer->depthAttachment ? 1 : 0;
++                locations.pAttachmentInitialSampleLocations = &initial;
++                locations.postSubpassSampleLocationsCount = 1;
++                locations.pPostSubpassSampleLocations = &final;
++                beginInfo.pNext = &locations;
++            }
+             vkCmdBeginRenderPass(vk, &beginInfo, VkSubpassContents::VK_SUBPASS_CONTENTS_INLINE);
+             activeRenderPass = targetFramebuffer->renderPass;
+         }
+@@ -3573,15 +3600,18 @@ namespace plume {
+         assert(commandListCount > 0);
+ 
+         thread_local std::vector<VkSemaphore> waitSemaphoreVector;
++        thread_local std::vector<VkPipelineStageFlags> waitStageVector;
+         thread_local std::vector<VkSemaphore> signalSemaphoreVector;
+         thread_local std::vector<VkCommandBuffer> commandBuffers;
+         waitSemaphoreVector.clear();
++        waitStageVector.clear();
+         signalSemaphoreVector.clear();
+         commandBuffers.clear();
+ 
+         for (uint32_t i = 0; i < waitSemaphoreCount; i++) {
+             VulkanCommandSemaphore *interfaceSemaphore = static_cast<VulkanCommandSemaphore *>(waitSemaphores[i]);
+             waitSemaphoreVector.emplace_back(interfaceSemaphore->vk);
++            waitStageVector.emplace_back(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+         }
+ 
+         for (uint32_t i = 0; i < signalSemaphoreCount; i++) {
+@@ -3601,11 +3631,10 @@ namespace plume {
+         submitInfo.pCommandBuffers = commandBuffers.data();
+         submitInfo.commandBufferCount = uint32_t(commandBuffers.size());
+ 
+-        const VkPipelineStageFlags waitStages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+         if (!waitSemaphoreVector.empty()) {
+             submitInfo.pWaitSemaphores = waitSemaphoreVector.data();
+             submitInfo.waitSemaphoreCount = uint32_t(waitSemaphoreVector.size());
+-            submitInfo.pWaitDstStageMask = &waitStages;
++            submitInfo.pWaitDstStageMask = waitStageVector.data();
+         }
+ 
+         if (!signalSemaphoreVector.empty()) {
+@@ -4165,7 +4194,9 @@ namespace plume {
+     }
+ 
+     std::unique_ptr<RenderShader> VulkanDevice::createShader(const void *data, uint64_t size, const char *entryPointName, RenderShaderFormat format) {
+-        return std::make_unique<VulkanShader>(this, data, size, entryPointName, format);
++        auto shader = std::make_unique<VulkanShader>(this, data, size, entryPointName, format);
++        if (shader->vk == VK_NULL_HANDLE) throw std::runtime_error("Vulkan shader module creation failed");
++        return shader;
+     }
+ 
+     std::unique_ptr<RenderSampler> VulkanDevice::createSampler(const RenderSamplerDesc &desc) {
+@@ -4173,11 +4204,15 @@ namespace plume {
+     }
+ 
+     std::unique_ptr<RenderPipeline> VulkanDevice::createComputePipeline(const RenderComputePipelineDesc &desc) {
+-        return std::make_unique<VulkanComputePipeline>(this, desc);
++        auto pipeline = std::make_unique<VulkanComputePipeline>(this, desc);
++        if (pipeline->vk == VK_NULL_HANDLE) throw std::runtime_error("Vulkan compute pipeline creation failed");
++        return pipeline;
+     }
+ 
+     std::unique_ptr<RenderPipeline> VulkanDevice::createGraphicsPipeline(const RenderGraphicsPipelineDesc &desc) {
+-        return std::make_unique<VulkanGraphicsPipeline>(this, desc);
++        auto pipeline = std::make_unique<VulkanGraphicsPipeline>(this, desc);
++        if (pipeline->vk == VK_NULL_HANDLE) throw std::runtime_error("Vulkan graphics pipeline creation failed");
++        return pipeline;
+     }
+ 
+     std::unique_ptr<RenderPipeline> VulkanDevice::createRaytracingPipeline(const RenderRaytracingPipelineDesc &desc, const RenderPipeline *previousPipeline) {
+diff --git a/plume_vulkan.h b/plume_vulkan.h
+index 0a1edbe..8ca7da3 100644
+--- a/plume_vulkan.h
++++ b/plume_vulkan.h
+@@ -131,7 +131,7 @@ namespace plume {
+     struct VulkanPipelineLayout : RenderPipelineLayout {
+         VkPipelineLayout vk = VK_NULL_HANDLE;
+         std::vector<VkPushConstantRange> pushConstantRanges;
+-        std::vector<VulkanDescriptorSetLayout *> descriptorSetLayouts;
++        std::vector<std::unique_ptr<VulkanDescriptorSetLayout>> descriptorSetLayouts;
+         VulkanDevice *device = nullptr;
+ 
+         VulkanPipelineLayout(VulkanDevice *device, const RenderPipelineLayoutDesc &desc);
+@@ -273,6 +273,9 @@ namespace plume {
+         bool depthAttachmentReadOnly = false;
+         uint32_t width = 0;
+         uint32_t height = 0;
++        std::vector<VkSampleLocationEXT> sampleLocations;
++        VkSampleLocationsInfoEXT sampleLocationsInfo = {};
++        uint32_t depthAttachmentIndex = 0;
+ 
+         VulkanFramebuffer(VulkanDevice *device, const RenderFramebufferDesc &desc);
+         ~VulkanFramebuffer() override;
+diff --git a/plume_vulkan_helpers.h b/plume_vulkan_helpers.h
+new file mode 100644
+index 0000000..0a668d9
+--- /dev/null
++++ b/plume_vulkan_helpers.h
+@@ -0,0 +1,29 @@
++// Copyright (c) 2024 renderbag and contributors. All rights reserved.
++// Licensed under the MIT license. See LICENSE file for details.
++
++#pragma once
++
++#include <algorithm>
++#include <limits>
++#include <volk.h>
++#include "plume_render_interface_types.h"
++
++namespace plume {
++    inline VkRect2D toVulkanScissor(const RenderRect &rect) {
++        const int32_t left = std::max(0, rect.left);
++        const int32_t top = std::max(0, rect.top);
++        const int32_t right = std::max(left, rect.right);
++        const int32_t bottom = std::max(top, rect.bottom);
++        return { { left, top }, { uint32_t(right - left), uint32_t(bottom - top) } };
++    }
++
++    inline VkRect2D toVulkanClearRect(const RenderRect &rect, uint32_t width, uint32_t height) {
++        const int32_t maxX = int32_t(std::min(width, uint32_t(std::numeric_limits<int32_t>::max())));
++        const int32_t maxY = int32_t(std::min(height, uint32_t(std::numeric_limits<int32_t>::max())));
++        const int32_t left = std::clamp(rect.left, 0, maxX);
++        const int32_t top = std::clamp(rect.top, 0, maxY);
++        const int32_t right = std::clamp(rect.right, left, maxX);
++        const int32_t bottom = std::clamp(rect.bottom, top, maxY);
++        return { { left, top }, { uint32_t(right - left), uint32_t(bottom - top) } };
++    }
++}

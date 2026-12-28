@@ -1,0 +1,11 @@
+/build/
+/user/
+/OriginalGame/
+/RecompiledFuncs/
+*.z64
+*.n64
+*.v64
+*.sav
+*.log
+*.dmp
+*.tmp

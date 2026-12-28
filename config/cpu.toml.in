@@ -1,0 +1,7 @@
+[input]
+entrypoint = 0x80000400
+rom_file_path = "@RACER_ROM@"
+symbols_file_path = "@RACER_METADATA@/racer.us.rev0.syms.toml"
+output_func_path = "@RACER_CPU_OUTPUT@"
+functions_per_output_file = 50
+unpaired_lo16_warnings = false

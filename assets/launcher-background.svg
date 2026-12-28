@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1280" height="720" viewBox="0 0 1280 720">
+ <defs><linearGradient id="night" x2="1" y2=".4"><stop stop-color="#203e4d"/><stop offset=".7" stop-color="#07111d"/></linearGradient></defs>
+ <rect width="1280" height="720" fill="url(#night)"/>
+ <path d="M0 570L151 465L235 506L337 403L489 551L612 478L804 620V720H0Z" fill="#162d38"/>
+ <path d="M0 647L141 591L250 631L398 557L520 626L650 571L799 633L960 584L1280 710V720H0Z" fill="#10242e"/>
+ <g transform="translate(90 200) scale(1.328125)">
+  <rect x="4" y="4" width="248" height="248" rx="55" fill="#111e2b"/>
+  <path d="M31 178L55 151M45 208L84 162M211 208L172 162M225 178L201 151" stroke="#294655" stroke-width="8" stroke-linecap="round"/>
+  <path d="M75 108L114 164M181 108L142 164" stroke="#8ea6ad" stroke-width="5"/>
+  <path d="M87 94L107 100L120 91L135 105L149 95L169 98" fill="none" stroke="#76e5ef" stroke-width="7" stroke-linejoin="round"/>
+  <g fill="#efa649" stroke="#172a37" stroke-width="5"><path d="M49 48Q68 30 88 48L97 123L85 149H51L39 123Z"/><path d="M168 48Q188 30 207 48L217 123L205 149H171L159 123Z"/></g>
+  <g fill="#243c49"><ellipse cx="68" cy="55" rx="15" ry="8"/><ellipse cx="188" cy="55" rx="15" ry="8"/></g>
+  <path d="M111 156L128 141L145 156L148 188L128 212L108 188Z" fill="#a5b9bf" stroke="#172a37" stroke-width="5"/>
+  <path d="M118 161Q128 150 138 161L136 179H120Z" fill="#4bcad8"/>
+  <path d="M57 153L67 181L78 153M178 153L188 181L199 153" fill="#f09045"/>
+ </g>
+ <path d="M520 100V620" stroke="#f3af61" stroke-opacity=".25" stroke-width="2"/>
+</svg>

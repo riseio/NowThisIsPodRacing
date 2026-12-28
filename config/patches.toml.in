@@ -1,0 +1,11 @@
+[input]
+elf_path = "@RACER_PATCH_BUILD@/patches.elf"
+output_func_path = "@RACER_PATCH_OUTPUT@"
+single_file_output = true
+use_absolute_symbols = true
+func_reference_syms_file = "@RACER_METADATA@/racer.us.rev0.syms.toml"
+data_reference_syms_files = ["@RACER_METADATA@/racer.us.rev0.datasyms.toml"]
+output_binary_path = "@RACER_PATCH_BUILD@/patches.bin"
+unpaired_lo16_warnings = false
+allow_exports = true
+strict_patch_mode = true

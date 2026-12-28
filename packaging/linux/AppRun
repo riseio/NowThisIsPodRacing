@@ -1,0 +1,12 @@
+#!/bin/sh
+
+set -eu
+APPDIR="${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)}"
+if [ -n "${APPIMAGE:-}" ]; then
+    launch_dir=$(CDPATH= cd -- "$(dirname -- "$APPIMAGE")" && pwd -P)
+else
+    launch_dir=$APPDIR
+fi
+export APP_FOLDER_PATH="${APP_FOLDER_PATH:-$launch_dir/user}"
+
+exec "$APPDIR/usr/bin/NowThisIsPodRacing" "$@"

@@ -1,0 +1,9 @@
+{
+  "family": "Oxanium",
+  "faces": ["Oxanium-Medium.ttf", "Oxanium-SemiBold.ttf"],
+  "curve_tolerance_em": 0.00025,
+  "mesh_units_per_em": 4096,
+  "first_character": 32,
+  "last_character": 255,
+  "extra_characters": [8482]
+}

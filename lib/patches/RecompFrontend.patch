@@ -1,0 +1,1612 @@
+diff --git a/recompinput/include/recompinput/input_state.h b/recompinput/include/recompinput/input_state.h
+index 1961e29..92ef98c 100644
+--- a/recompinput/include/recompinput/input_state.h
++++ b/recompinput/include/recompinput/input_state.h
+@@ -41,7 +41,7 @@ namespace recompinput {
+     void apply_joystick_deadzone(float x_in, float y_in, float* x_out, float* y_out);
+     void set_right_analog_suppressed(bool suppressed);
+     bool game_input_disabled();
+-    bool all_input_disabled();
++    bool all_input_disabled(bool mouse_input = false);
+     ControllerState &get_controller_state(SDL_JoystickID joystick_id);
+     SDL_GameController *get_controller_from_joystick_id(SDL_JoystickID joystick_id);
+     void add_controller_state(SDL_JoystickID joystick_id, SDL_GameController* controller);
+diff --git a/recompinput/include/recompinput/input_types.h b/recompinput/include/recompinput/input_types.h
+index f5ed6c0..c25d2d9 100644
+--- a/recompinput/include/recompinput/input_types.h
++++ b/recompinput/include/recompinput/input_types.h
+@@ -40,7 +40,18 @@ namespace recompinput {
+     #define DEFINE_ALL_INPUTS() \
+         DEFINE_N64_AXIS_INPUTS() \
+         DEFINE_N64_BUTTON_INPUTS() \
+-        DEFINE_RECOMP_UI_INPUTS()
++        DEFINE_RECOMP_UI_INPUTS() \
++        DEFINE_CUSTOM_INPUTS()
++
++    #define DEFINE_CUSTOM_INPUTS() \
++        DEFINE_INPUT(CUSTOM_0, 0, "Game Action 1") \
++        DEFINE_INPUT(CUSTOM_1, 0, "Game Action 2") \
++        DEFINE_INPUT(CUSTOM_2, 0, "Game Action 3") \
++        DEFINE_INPUT(CUSTOM_3, 0, "Game Action 4") \
++        DEFINE_INPUT(CUSTOM_4, 0, "Game Action 5") \
++        DEFINE_INPUT(CUSTOM_5, 0, "Game Action 6") \
++        DEFINE_INPUT(CUSTOM_6, 0, "Game Action 7") \
++        DEFINE_INPUT(CUSTOM_7, 0, "Game Action 8")
+ 
+     #define DEFINE_INPUT(name, value, readable) name,
+     // - Enum containing every recomp input.
+diff --git a/recompinput/include/recompinput/profiles.h b/recompinput/include/recompinput/profiles.h
+index 45bedd1..8d3517e 100644
+--- a/recompinput/include/recompinput/profiles.h
++++ b/recompinput/include/recompinput/profiles.h
+@@ -62,6 +62,7 @@ namespace recompinput {
+         int get_or_create_mp_keyboard_profile_index(int player_index);
+         std::string get_string_from_controller_guid(ControllerGUID guid);
+         bool get_n64_input(int player_index, uint16_t* buttons_out, float* x_out, float* y_out);
++        float get_game_input(int player_index, GameInput input);
+ 
+         bool load_controls_config(const std::filesystem::path& path);
+         bool save_controls_config(const std::filesystem::path& path);
+diff --git a/recompinput/src/input_events.cpp b/recompinput/src/input_events.cpp
+index c76a1dc..f083785 100644
+--- a/recompinput/src/input_events.cpp
++++ b/recompinput/src/input_events.cpp
+@@ -12,7 +12,8 @@ static struct {
+ namespace recompinput {
+ 
+ void queue_if_enabled(SDL_Event* event) {
+-    if (!recompinput::all_input_disabled() && !binding::should_skip_events()) {
++    const bool mouse_input = event->type >= SDL_MOUSEMOTION && event->type <= SDL_MOUSEWHEEL;
++    if (!recompinput::all_input_disabled(mouse_input) && !binding::should_skip_events()) {
+         recompui::queue_event(*event);
+     }
+ }
+@@ -105,7 +106,7 @@ bool sdl_event_filter(void* userdata, SDL_Event* event) {
+     }
+     break;
+     case SDL_EventType::SDL_QUIT: {
+-        if (!ultramodern::is_game_started()) {
++        if (!ultramodern::is_game_running()) {
+             ultramodern::quit();
+             return true;
+         }
+@@ -269,8 +270,9 @@ void handle_events() {
+     }
+ 
+     binding::stop_skipping_events();
++    recompui::config::graphics::update_window();
+ 
+-    if (!started && ultramodern::is_game_started()) {
++    if (!started && ultramodern::is_game_running()) {
+         started = true;
+         recompui::process_game_started();
+     }
+diff --git a/recompinput/src/input_state.cpp b/recompinput/src/input_state.cpp
+index 03ed871..158c4a2 100644
+--- a/recompinput/src/input_state.cpp
++++ b/recompinput/src/input_state.cpp
+@@ -368,9 +368,9 @@ bool recompinput::game_input_disabled() {
+ }
+ 
+ // Disable all input if an input is being polled or currently binding.
+-bool recompinput::all_input_disabled() {
++bool recompinput::all_input_disabled(bool mouse_input) {
+     return
+-        recompinput::playerassignment::is_blocking_input() ||
++        (!mouse_input && recompinput::playerassignment::is_blocking_input()) ||
+         recompinput::binding::is_binding();
+ }
+ 
+diff --git a/recompinput/src/input_types.cpp b/recompinput/src/input_types.cpp
+index c6786e6..612b6a4 100644
+--- a/recompinput/src/input_types.cpp
++++ b/recompinput/src/input_types.cpp
+@@ -35,7 +35,9 @@ static const std::array<std::string, num_game_inputs> game_input_enum_names = {
+ };
+ #undef DEFINE_INPUT
+ 
+-static std::unordered_set<GameInput> disabled_game_inputs = {};
++#define DEFINE_INPUT(name, value, readable) GameInput::name,
++static std::unordered_set<GameInput> disabled_game_inputs = { DEFINE_CUSTOM_INPUTS() };
++#undef DEFINE_INPUT
+ 
+ const std::string& get_game_input_name(GameInput input) {
+     return game_input_names.at(static_cast<size_t>(input));
+@@ -120,13 +122,13 @@ static std::string controller_button_to_string(SDL_GameControllerButton button)
+     case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_MISC1:
+         return PF_STEAM_OPTIONS;
+     case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_PADDLE1:
+-        return PF_GAMEPAD_L4;
+-    case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_PADDLE2:
+         return PF_GAMEPAD_R4;
++    case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_PADDLE2:
++        return PF_GAMEPAD_L4;
+     case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_PADDLE3:
+-        return PF_GAMEPAD_L5;
+-    case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_PADDLE4:
+         return PF_GAMEPAD_R5;
++    case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_PADDLE4:
++        return PF_GAMEPAD_L5;
+     case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_TOUCHPAD:
+         return PF_SONY_TOUCHPAD;
+     default:
+@@ -224,6 +226,10 @@ static std::string keyboard_input_to_string(SDL_Scancode key) {
+     if (scancode_codepoints.find(key) != scancode_codepoints.end()) {
+         return scancode_codepoints[key];
+     }
++    const char *name = SDL_GetScancodeName(key);
++    if (name != nullptr && name[0] != '\0') {
++        return name;
++    }
+     return recompinput::unknown_device_input;
+ }
+ 
+diff --git a/recompinput/src/profiles.cpp b/recompinput/src/profiles.cpp
+index c89956e..0c5a658 100644
+--- a/recompinput/src/profiles.cpp
++++ b/recompinput/src/profiles.cpp
+@@ -414,6 +414,25 @@ namespace recompinput {
+         return true;
+     }
+ 
++    float profiles::get_game_input(int player_index, GameInput input) {
++        if (player_index < 0 || player_index >= int(max_num_players_supported) ||
++            input < GameInput(0) || input >= GameInput::COUNT ||
++            recompinput::game_input_disabled()) return 0.0f;
++        const bool single = players::is_single_player_mode();
++        if ((single && player_index != 0) ||
++            (!single && !players::get_player_is_assigned(player_index))) return 0.0f;
++        const auto active_profiles = single
++            ? std::pair{controller_sp_profile_index, keyboard_sp_profile_index}
++            : players_input_profile_indices[player_index];
++        auto read = [&](int index) {
++            if (index < 0 || index >= int(input_profiles.size())) return 0.0f;
++            return recompinput::get_input_analog(player_index, input_profiles[index].mappings[size_t(input)]);
++        };
++        float controller = read(active_profiles.first), unused;
++        recompinput::apply_joystick_deadzone(controller, 0.0f, &controller, &unused);
++        return std::clamp(controller + read(active_profiles.second), 0.0f, 1.0f);
++    }
++
+     static void add_input_bindings(json& out, int profile_index, GameInput input) {
+         const std::string& input_name = recompinput::get_game_input_enum_name(input);
+         json& out_array = out[input_name];
+diff --git a/recompui/include/recompui/config.h b/recompui/include/recompui/config.h
+index 38b84f5..860424f 100644
+--- a/recompui/include/recompui/config.h
++++ b/recompui/include/recompui/config.h
+@@ -61,11 +61,13 @@ namespace recompui {
+                 inline const std::string hpfb_option = "hpfb_option";
+                 inline const std::string rr_manual_value = "rr_manual_value";
+                 inline const std::string ds_option = "ds_option";
++                inline const std::string display_option = "display_option";
+             }
+     
+             void update_msaa_supported(bool supported);
+             void update_refresh_rate(uint32_t refresh_rate);
+             void toggle_fullscreen();
++            void update_window();
+         }
+ 
+         namespace sound {
+@@ -121,8 +123,9 @@ namespace recompui {
+         // Prefab config tabs.
+         // TODO: Explain how to hide/show options
+         recomp::config::Config &create_general_tab(const GeneralTabOptions& options, const std::string &name = config::general::tab_name);
+-        void create_controls_tab(const std::string &name = config::controls::tab_name);
+-        recomp::config::Config &create_graphics_tab(const std::string &name = config::graphics::tab_name);
++        void create_controls_tab(const std::string &name = config::controls::tab_name,
++            tab_callbacks::create_contents_t create_header = nullptr);
++        recomp::config::Config &create_graphics_tab(const std::string &name = config::graphics::tab_name, int max_manual_framerate = 240);
+         recomp::config::Config &create_sound_tab(const std::string &name = config::sound::tab_name);
+         void create_mods_tab(const std::string &name = config::mods::tab_name);
+ 
+diff --git a/recompui/include/recompui/renderer.h b/recompui/include/recompui/renderer.h
+index 33f79ab..454577d 100644
+--- a/recompui/include/recompui/renderer.h
++++ b/recompui/include/recompui/renderer.h
+@@ -39,6 +39,7 @@ namespace recompui {
+             std::unordered_set<std::string> secondary_disabled_texture_packs;
+             uint32_t last_refresh_rate = 0;
+ 
++            void check_raster_lighting_preparation();
+             void check_texture_pack_actions();
+             void check_refresh_rate_changes();
+         };
+@@ -49,6 +50,7 @@ namespace recompui {
+         bool RT64SamplePositionsSupported();
+         bool RT64HighPrecisionFBEnabled();
+ 
++        bool request_raster_lighting(bool enabled);
+         void trigger_texture_pack_update();
+         void enable_texture_pack(const recomp::mods::ModContext& context, const recomp::mods::ModHandle& mod);
+         void disable_texture_pack(const recomp::mods::ModHandle& mod);
+diff --git a/recompui/src/api/ui_api.cpp b/recompui/src/api/ui_api.cpp
+index 5dd9b59..6459696 100644
+--- a/recompui/src/api/ui_api.cpp
++++ b/recompui/src/api/ui_api.cpp
+@@ -81,6 +81,21 @@ void recompui_set_context_captures_mouse(uint8_t* rdram, recomp_context* ctx) {
+     ui_context.set_captures_mouse(captures_mouse);
+ }
+ 
++void recompui_set_context_autofocus(uint8_t* rdram, recomp_context* ctx) {
++    ContextId ui_context = get_context(rdram, ctx);
++    ui_context.set_autofocus_element(arg_element<1>(rdram, ctx, ui_context));
++}
++
++void recompui_enable_menu_events(uint8_t* rdram, recomp_context* ctx) {
++    Element* element = arg_element<0>(rdram, ctx, recompui::get_current_context());
++    if (element == nullptr) {
++        recompui::message_box("Fatal error in mod - attempted to enable menu events on a null element");
++        assert(false);
++        ultramodern::error_handling::quick_exit(__FILE__, __LINE__, __FUNCTION__);
++    }
++    element->enable_menu_events();
++}
++
+ // Resources
+ void recompui_create_style(uint8_t* rdram, recomp_context* ctx) {
+     ContextId ui_context = get_context(rdram, ctx);
+@@ -936,6 +951,8 @@ void recompui::register_ui_exports() {
+     REGISTER_FUNC(recompui_hide_context);
+     REGISTER_FUNC(recompui_set_context_captures_input);
+     REGISTER_FUNC(recompui_set_context_captures_mouse);
++    REGISTER_FUNC(recompui_set_context_autofocus);
++    REGISTER_FUNC(recompui_enable_menu_events);
+     REGISTER_FUNC(recompui_create_style);
+     REGISTER_FUNC(recompui_create_element);
+     REGISTER_FUNC(recompui_destroy_element);
+diff --git a/recompui/src/base/ui_state.cpp b/recompui/src/base/ui_state.cpp
+index 277a421..9773587 100644
+--- a/recompui/src/base/ui_state.cpp
++++ b/recompui/src/base/ui_state.cpp
+@@ -680,9 +680,9 @@ void draw_hook(plume::RenderCommandList* command_list, plume::RenderFramebuffer*
+     static clock::time_point next_repeat_time = {};
+     static int latest_controller_key_pressed = SDLK_UNKNOWN;
+ 
+-    bool all_input_is_disabled = recompinput::all_input_disabled();
+-
+     while (recompui::try_deque_event(cur_event)) {
++        const bool assignment_mouse_input = cur_event.type >= SDL_MOUSEMOTION && cur_event.type <= SDL_MOUSEWHEEL;
++        const bool all_input_is_disabled = recompinput::all_input_disabled(assignment_mouse_input);
+         bool context_capturing_input = recompui::is_context_capturing_input();
+         bool context_capturing_mouse = recompui::is_context_capturing_mouse();
+ 
+@@ -798,6 +798,11 @@ void draw_hook(plume::RenderCommandList* command_list, plume::RenderFramebuffer*
+             // Send the event to RmlUi if this type of event is being captured.
+             if (is_mouse_input) {
+                 if (context_capturing_mouse) {
++                    if (cur_event.type == SDL_MOUSEBUTTONDOWN || cur_event.type == SDL_MOUSEBUTTONUP) {
++                        ui_state->last_active_mouse_position[0] = cur_event.button.x;
++                        ui_state->last_active_mouse_position[1] = cur_event.button.y;
++                        ui_state->context->ProcessMouseMove(cur_event.button.x, cur_event.button.y, RmlSDL::GetKeyModifierState());
++                    }
+                     RmlSDL::InputEventHandler(ui_state->context, cur_event);
+                 }
+             }
+@@ -809,7 +814,7 @@ void draw_hook(plume::RenderCommandList* command_list, plume::RenderFramebuffer*
+         }
+ 
+         // If the config menu isn't open and the game has been started and either the escape key or select button are pressed, open the config menu.
+-        if (!config_was_open && ultramodern::is_game_started()) {
++        if (!config_was_open && ultramodern::is_game_started() && !context_capturing_input) {
+             bool open_config = false;
+ 
+             switch (cur_event.type) {
+diff --git a/recompui/src/composites/ui_mod_menu.cpp b/recompui/src/composites/ui_mod_menu.cpp
+index 02455fd..961f680 100644
+--- a/recompui/src/composites/ui_mod_menu.cpp
++++ b/recompui/src/composites/ui_mod_menu.cpp
+@@ -44,7 +44,7 @@ constexpr float modEntryPadding = 4.0f;
+ extern const std::string mod_tab_id;
+ const std::string mod_tab_id = "#tab_mods";
+ 
+-ModEntryView::ModEntryView(ResourceId rid, Element *parent) : Element(rid, parent, Events(EventType::Update)) {
++ModEntryView::ModEntryView(ResourceId rid, Element *parent, bool floating) : Element(rid, parent, Events(EventType::Update)), is_floating(floating) {
+     ContextId context = get_current_context();
+ 
+     set_display(Display::Flex);
+@@ -60,7 +60,11 @@ ModEntryView::ModEntryView(ResourceId rid, Element *parent) : Element(rid, paren
+ 
+     checked_style.set_border_color(theme::color::BorderSolid);
+     checked_style.set_color(theme::color::White);
+-    checked_style.set_background_color(recompui::theme::color::WhiteA20);
++    if (is_floating) {
++        checked_style.set_background_color(theme::color::ModalOverlay, 255);
++    } else {
++        checked_style.set_background_color(theme::color::WhiteA20);
++    }
+     hover_style.set_border_color(theme::color::BorderHard);
+     checked_hover_style.set_border_color(theme::color::Text);
+     pulsing_style.set_border_color(theme::color::SecondaryA80);
+@@ -79,8 +83,6 @@ ModEntryView::ModEntryView(ResourceId rid, Element *parent) : Element(rid, paren
+         body_container->set_margin_left(16.0f);
+         body_container->set_padding_top(8.0f);
+         body_container->set_padding_bottom(8.0f);
+-        body_container->set_max_height(modEntryHeight);
+-        body_container->set_overflow_y(Overflow::Hidden);
+ 
+         {
+             name_label = context.create_element<Label>(body_container, LabelStyle::Normal);
+@@ -110,7 +112,11 @@ void ModEntryView::set_mod_thumbnail(const std::string &thumbnail) {
+ }
+ 
+ void ModEntryView::set_mod_enabled(bool enabled) {
+-    set_opacity(enabled ? 1.0f : 0.5f);
++    set_opacity(enabled || is_floating ? 1.0f : 0.5f);
++    if (is_floating) {
++        checked_style.set_color(enabled ? theme::color::White : theme::color::TextDim);
++        apply_styles();
++    }
+ }
+ 
+ void ModEntryView::set_selected(bool selected) {
+@@ -188,7 +194,9 @@ void ModEntryButton::set_focused(bool focused) {
+ void ModEntryButton::process_event(const Event& e) {
+     switch (e.type) {
+     case EventType::Focus:
+-        selected_callback(mod_index);
++        if (std::get<EventFocus>(e.variant).active) {
++            selected_callback(mod_index);
++        }
+         set_focused(std::get<EventFocus>(e.variant).active);
+         break;
+     case EventType::Hover:
+@@ -350,8 +358,6 @@ void ModMenu::mod_selected(uint32_t mod_index) {
+ }
+ 
+ void ModMenu::mod_dragged(uint32_t mod_index, EventDrag drag) {
+-    constexpr float spacer_height = modEntryHeight + modEntryPadding * 2.0f;
+-
+     switch (drag.phase) {
+     case DragPhase::Start: {
+         float this_top = get_absolute_top();
+@@ -365,6 +371,7 @@ void ModMenu::mod_dragged(uint32_t mod_index, EventDrag drag) {
+         // long as the cursor is hovering over this slot.
+         float width = mod_entry_buttons[mod_index]->get_client_width();
+         float height = mod_entry_buttons[mod_index]->get_client_height();
++        mod_drag_entry_height = height / get_dp_to_pixel_ratio();
+         float left = mod_entry_buttons[mod_index]->get_absolute_left();
+         float top = mod_entry_buttons[mod_index]->get_absolute_top();
+         mod_entry_buttons[mod_index]->set_display(Display::None);
+@@ -385,9 +392,9 @@ void ModMenu::mod_dragged(uint32_t mod_index, EventDrag drag) {
+         mod_drag_view_coordinates[1] = top;
+ 
+         mod_drag_target_index = mod_index;
+-        mod_entry_spacers[mod_drag_target_index]->set_target_height(spacer_height, false);
++        mod_entry_spacers[mod_drag_target_index]->set_target_height(mod_drag_entry_height, false);
+         mod_entry_spacers[mod_drag_target_index]->set_active(true);
+-        mod_entry_spacers[mod_entry_spacers.size() - 1]->set_target_height(spacer_height, false);
++        mod_entry_spacers[mod_entry_spacers.size() - 1]->set_target_height(mod_drag_entry_height, false);
+         break;
+     }
+     case DragPhase::Move: {
+@@ -423,7 +430,7 @@ void ModMenu::mod_dragged(uint32_t mod_index, EventDrag drag) {
+             mod_entry_spacers[mod_drag_target_index + extra_space]->set_active(false);
+             mod_drag_target_index = new_index;
+             extra_space = (mod_drag_target_index > mod_index) ? 1 : 0;
+-            mod_entry_spacers[new_index + extra_space]->set_target_height(spacer_height, true);
++            mod_entry_spacers[new_index + extra_space]->set_target_height(mod_drag_entry_height, true);
+             mod_entry_spacers[new_index + extra_space]->scroll_into_view(true);
+             mod_entry_spacers[new_index + extra_space]->set_active(true);
+         }
+@@ -734,7 +741,7 @@ ModMenu::ModMenu(ResourceId rid, Element *parent) : Element(rid, parent) {
+         } // footer_container
+     } // this
+     
+-    mod_entry_floating_view = context.create_element<ModEntryView>(this);
++    mod_entry_floating_view = context.create_element<ModEntryView>(this, true);
+     mod_entry_floating_view->set_display(Display::None);
+     mod_entry_floating_view->set_position(Position::Absolute);
+     mod_entry_floating_view->set_selected(true);
+diff --git a/recompui/src/composites/ui_mod_menu.h b/recompui/src/composites/ui_mod_menu.h
+index 294c371..569d431 100644
+--- a/recompui/src/composites/ui_mod_menu.h
++++ b/recompui/src/composites/ui_mod_menu.h
+@@ -12,7 +12,7 @@ class ModMenu;
+ 
+ class ModEntryView : public Element {
+ public:
+-    ModEntryView(ResourceId rid, Element *parent);
++    ModEntryView(ResourceId rid, Element *parent, bool floating = false);
+     virtual ~ModEntryView();
+     void set_mod_details(const recomp::mods::ModDetails &details);
+     void set_mod_thumbnail(const std::string &thumbnail);
+@@ -31,6 +31,7 @@ private:
+     Style hover_style;
+     Style checked_hover_style;
+     Style pulsing_style;
++    bool is_floating;
+ };
+ 
+ class ModEntryButton : public Element {
+@@ -113,6 +114,7 @@ private:
+     ModEntryView *mod_entry_floating_view = nullptr;
+     float mod_drag_start_coordinates[2] = {};
+     float mod_drag_view_coordinates[2] = {};
++    float mod_drag_entry_height = 0.0f;
+     uint32_t mod_drag_target_index = 0;
+     std::vector<recomp::mods::ModDetails> mod_details{};
+     std::unordered_set<std::string> loaded_thumbnails;
+diff --git a/recompui/src/composites/ui_player_card.cpp b/recompui/src/composites/ui_player_card.cpp
+index 7a75884..0458f4c 100644
+--- a/recompui/src/composites/ui_player_card.cpp
++++ b/recompui/src/composites/ui_player_card.cpp
+@@ -17,6 +17,7 @@ PlayerCard::PlayerCard(
+ {
+     const float size = is_assignment_card ? assign_player_card_size : static_player_card_size;
+     const float icon_size = is_assignment_card ? assign_player_card_icon_size : static_player_card_icon_size;
++    const float width = !is_assignment_card && recompinput::players::get_max_number_of_players() <= 2 ? 320.0f : size;
+ 
+     recompui::ContextId context = get_current_context();
+ 
+@@ -24,7 +25,7 @@ PlayerCard::PlayerCard(
+     set_flex_direction(FlexDirection::Column);
+     set_align_items(AlignItems::FlexStart);
+     set_justify_content(JustifyContent::FlexStart);
+-    set_width(size);
++    set_width(width);
+     set_height_auto();
+     set_gap(8.0f);
+     
+@@ -41,7 +42,7 @@ PlayerCard::PlayerCard(
+     card->set_flex_direction(FlexDirection::Column);
+     card->set_align_items(AlignItems::Center);
+     card->set_justify_content(JustifyContent::Center);
+-    card->set_width(size);
++    card->set_width(width);
+     card->set_height(size);
+     card->set_border_color(theme::color::BorderSoft);
+     card->set_border_width(theme::border::width, Unit::Dp);
+diff --git a/recompui/src/config/ui_config_option.cpp b/recompui/src/config/ui_config_option.cpp
+index 86428c9..7cf7b18 100644
+--- a/recompui/src/config/ui_config_option.cpp
++++ b/recompui/src/config/ui_config_option.cpp
+@@ -112,6 +112,7 @@ ConfigOptionEnum::ConfigOptionEnum(
+     Element *wrapper = context.create_element<Element>(this, 0, "div", false);
+     wrapper->set_display(Display::Flex);
+     wrapper->set_flex_direction(FlexDirection::Row);
++    wrapper->set_flex_wrap(FlexWrap::Wrap);
+     wrapper->set_align_items(AlignItems::Center);
+     wrapper->set_justify_content(JustifyContent::FlexStart);
+     wrapper->set_width(100.0f, Unit::Percent);
+@@ -121,6 +122,7 @@ ConfigOptionEnum::ConfigOptionEnum(
+     name_label->set_margin_bottom(4.0f);
+ 
+     radio = context.create_element<Radio>(wrapper);
++    radio->set_flex_shrink(0.0f);
+     radio->set_focus_callback([this](bool active) {
+         if (active) {
+             this->on_hover(this->option_id);
+diff --git a/recompui/src/config/ui_config_page_controls.cpp b/recompui/src/config/ui_config_page_controls.cpp
+index f379a6f..6b537df 100644
+--- a/recompui/src/config/ui_config_page_controls.cpp
++++ b/recompui/src/config/ui_config_page_controls.cpp
+@@ -1,4 +1,5 @@
+ #include "ui_config_page_controls.h"
++#include <algorithm>
+ #include "composites/ui_assign_players_modal.h"
+ #include "elements/ui_button.h"
+ #include "elements/ui_label.h"
+@@ -27,16 +28,44 @@ public:
+     }
+ };
+ 
++static const char *device_column_name(recompinput::InputDevice device) {
++    return device == recompinput::InputDevice::Keyboard ? "Keyboard" : "Controller";
++}
++
++static void set_group_column_style(Element *el, bool side_by_side) {
++    el->set_display(Display::Flex);
++    el->set_position(Position::Relative);
++    el->set_flex_grow(2.0f);
++    el->set_flex_shrink(1.0f);
++    el->set_flex_basis(side_by_side ? GameInputRowLayout::side_by_side_group_basis : GameInputRowLayout::group_basis);
++    el->set_flex_direction(FlexDirection::Row);
++    el->set_align_items(AlignItems::Center);
++    el->set_justify_content(JustifyContent::SpaceBetween);
++    el->set_width(100.0f, Unit::Percent);
++    el->set_padding_right(side_by_side ? 8.0f : 0.0f);
++    el->set_padding_left(4.0f);
++    el->set_gap(4.0f);
++}
++
++static void set_label_column_style(Element *el, bool side_by_side) {
++    el->set_flex_grow(2.0f);
++    el->set_flex_shrink(1.0f);
++    el->set_flex_basis(side_by_side ? GameInputRowLayout::side_by_side_label_basis : GameInputRowLayout::label_basis);
++}
++
+ GameInputRow::GameInputRow(
+     ResourceId rid,
+     Element *parent,
+     const GameInputContext &input_ctx,
++    const std::vector<recompinput::InputDevice> &devices,
+     std::function<void()> on_active_callback,
+     on_bind_click_callback on_bind_click,
+     on_clear_or_reset_callback on_clear_or_reset
+ ) : Element(rid, parent, Events(EventType::Hover, EventType::Focus), "div", false) {
+     this->input_id = input_ctx.input_id;
++    this->devices = devices;
+     this->on_active_callback = on_active_callback;
++    const bool side_by_side = devices.size() > 1;
+ 
+     set_display(Display::Flex);
+     set_position(Position::Relative);
+@@ -49,7 +78,7 @@ GameInputRow::GameInputRow(
+     set_height(64.0f);
+ 
+     set_padding_top(4.0f);
+-    set_padding_right(16.0f);
++    set_padding_right(side_by_side ? 8.0f : 16.0f);
+     set_padding_bottom(4.0f);
+     set_padding_left(GameInputRow::left_padding);
+     set_border_radius(theme::border::radius_sm);
+@@ -63,55 +92,46 @@ GameInputRow::GameInputRow(
+     set_debug_id("GameInputRow (" + input_ctx.name + ")");
+ 
+     auto label = context.create_element<Label>(this, input_ctx.name, theme::Typography::LabelMD);
+-    label->set_flex_grow(2.0f);
+-    label->set_flex_shrink(1.0f);
+-    label->set_flex_basis(300.0f);
++    set_label_column_style(label, side_by_side);
+     label->set_height_auto();
+     // TODO: whitespace nowrap impl
+ 
+-    auto bindings_container = context.create_element<Element>(this, 0, "div", false);
+-    {
+-        bindings_container->set_display(Display::Flex);
+-        bindings_container->set_position(Position::Relative);
+-        bindings_container->set_flex_grow(2.0f);
+-        bindings_container->set_flex_shrink(1.0f);
+-        bindings_container->set_flex_basis(400.0f);
+-        bindings_container->set_flex_direction(FlexDirection::Row);
+-        bindings_container->set_align_items(AlignItems::Center);
+-        bindings_container->set_justify_content(JustifyContent::SpaceBetween);
+-        bindings_container->set_width(100.0f, Unit::Percent);
++    bindings.resize(devices.size());
++    binding_buttons.resize(devices.size());
++    for (size_t group = 0; group < devices.size(); group++) {
++        const recompinput::InputDevice device = devices[group];
++        auto bindings_container = context.create_element<Element>(this, 0, "div", false);
++        set_group_column_style(bindings_container, side_by_side);
+         bindings_container->set_height(56.0f);
+-        bindings_container->set_padding_right(12.0f);
+-        bindings_container->set_padding_left(4.0f);
+-        bindings_container->set_gap(4.0f);
++        device_groups.push_back(bindings_container);
+ 
+         for (size_t i = 0; i < recompinput::num_bindings_per_input; i++) {
+             BindingButton *binding_button = context.create_element<BindingButton>(bindings_container, "");
+-            binding_button->add_pressed_callback([this, i, on_bind_click]() {
+-               on_bind_click(this->input_id, i);
++            binding_button->add_pressed_callback([this, device, i, on_bind_click]() {
++               on_bind_click(this->input_id, device, i);
+             });
+-            binding_button->set_debug_id("BindingButton (" + input_ctx.name + " Binding " + std::to_string(i) + ")");
+-            binding_buttons.push_back(binding_button);
++            binding_button->set_debug_id("BindingButton (" + input_ctx.name + " " + device_column_name(device) + " Binding " + std::to_string(i) + ")");
++            binding_buttons[group].push_back(binding_button);
+         }
+-        binding_buttons[0]->set_as_primary_focus(true);
+-    }
+ 
+-    if (input_ctx.clearable) {
+-        auto clear_button = context.create_element<IconButton>(this, "icons/Trash.svg", ButtonStyle::Danger, IconButtonSize::Large);
+-        clear_button->add_pressed_callback([this, on_clear_or_reset]() {
+-            on_clear_or_reset(this->input_id, false);
+-        });
+-    } else {
+-        auto reset_button = context.create_element<IconButton>(this, "icons/Reset.svg", ButtonStyle::Warning, IconButtonSize::Large);
+-        reset_button->add_pressed_callback([this, on_clear_or_reset]() {
+-            on_clear_or_reset(this->input_id, true);
+-        });
+-    }
++        if (input_ctx.clearable) {
++            auto clear_button = context.create_element<IconButton>(bindings_container, "icons/Trash.svg", ButtonStyle::Danger, IconButtonSize::Large);
++            clear_button->add_pressed_callback([this, device, on_clear_or_reset]() {
++                on_clear_or_reset(this->input_id, device, false);
++            });
++        } else {
++            auto reset_button = context.create_element<IconButton>(bindings_container, "icons/Reset.svg", ButtonStyle::Warning, IconButtonSize::Large);
++            reset_button->add_pressed_callback([this, device, on_clear_or_reset]() {
++                on_clear_or_reset(this->input_id, device, true);
++            });
++        }
+ 
+-    bindings.resize(recompinput::num_bindings_per_input);
+-    for (size_t i = 0; i < recompinput::num_bindings_per_input; i++) {
+-        bindings[i] = recompinput::InputField();
++        bindings[group].resize(recompinput::num_bindings_per_input);
++        for (size_t i = 0; i < recompinput::num_bindings_per_input; i++) {
++            bindings[group][i] = recompinput::InputField();
++        }
+     }
++    binding_buttons[0][0]->set_as_primary_focus(true);
+ 
+     scroll_buffer = context.create_element<ScrollBuffer>(this, 16.0f);
+ }
+@@ -119,19 +139,49 @@ GameInputRow::GameInputRow(
+ GameInputRow::~GameInputRow() {
+ }
+ 
+-void GameInputRow::update_bindings(BindingList &new_bindings) {
++void GameInputRow::update_bindings(size_t group, BindingList &new_bindings) {
+     for (size_t i = 0; i < new_bindings.size(); i++) {
+-        binding_buttons[i]->set_is_binding(false);
++        binding_buttons[group][i]->set_is_binding(false);
+ 
+         // skip update if no changes
+         if (
+-            new_bindings[i].input_id == bindings[i].input_id &&
+-            new_bindings[i].input_type == bindings[i].input_type) {
++            new_bindings[i].input_id == bindings[group][i].input_id &&
++            new_bindings[i].input_type == bindings[group][i].input_type) {
+             continue;
+         }
+ 
+-        binding_buttons[i]->set_binding(new_bindings[i].to_string());
+-        bindings[i] = new_bindings[i];
++        binding_buttons[group][i]->set_binding(new_bindings[i].to_string());
++        bindings[group][i] = new_bindings[i];
++    }
++}
++
++void GameInputRow::set_group_available(size_t group, bool available) {
++    device_groups[group]->set_visibility(available ? Visibility::Visible : Visibility::Hidden);
++    for (BindingButton *button : binding_buttons[group]) {
++        button->set_enabled(available);
++    }
++}
++
++GameInputColumnHeader::GameInputColumnHeader(ResourceId rid, Element *parent, const std::vector<recompinput::InputDevice> &devices) : Element(rid, parent, 0, "div", false) {
++    set_display(Display::Flex);
++    set_position(Position::Relative);
++    set_flex_direction(FlexDirection::Row);
++    set_align_items(AlignItems::Center);
++    set_justify_content(JustifyContent::SpaceBetween);
++    set_width(100.0f, Unit::Percent);
++    set_margin_top(8.0f);
++    set_padding_right(8.0f);
++    set_padding_left(GameInputRow::left_padding);
++
++    recompui::ContextId context = get_current_context();
++    auto spacer = context.create_element<Element>(this, 0, "div", false);
++    set_label_column_style(spacer, true);
++    for (recompinput::InputDevice device : devices) {
++        auto column = context.create_element<Element>(this, 0, "div", false);
++        set_group_column_style(column, true);
++        column->set_justify_content(JustifyContent::Center);
++        auto name = context.create_element<Label>(column, device_column_name(device), theme::Typography::LabelSM);
++        name->set_color(theme::color::PrimaryL);
+     }
+ }
+ 
+@@ -162,8 +212,8 @@ void GameInputRow::process_event(const Event &e) {
+ }
+ 
+ void GameInputRow::focus_on_first_binding() {
+-    if (binding_buttons.size() > 0) {
+-        binding_buttons[0]->focus();
++    if (binding_buttons.size() > 0 && binding_buttons[0].size() > 0) {
++        binding_buttons[0][0]->focus();
+     }
+ }
+ 
+@@ -346,6 +396,9 @@ void ConfigPageControls::render_body() {
+ void ConfigPageControls::render_body_mappings() {
+     recompui::ContextId context = get_current_context();
+     body->set_as_navigation_container(NavigationType::Horizontal);
++    const bool side_by_side = get_row_devices().size() > 1;
++    body->get_left()->set_flex_basis(side_by_side ? 74.0f : 100.0f);
++    body->get_right()->set_flex_basis(side_by_side ? 26.0f : 100.0f);
+ 
+     // left side
+     {
+@@ -367,6 +420,8 @@ void ConfigPageControls::render_body_players() {
+ 
+     auto body_left = body->get_left();
+     body_left->clear_children();
++    body_left->set_flex_basis(100.0f);
++    body->get_right()->set_flex_basis(100.0f);
+     player_cards.clear();
+ 
+     body_left->set_display(Display::Block);
+@@ -473,21 +528,15 @@ void ConfigPageControls::render_footer() {
+     {
+         auto footer_left = footer->get_left();
+         footer_left->clear_children();
+-        if (!multiplayer_enabled) {
+-            keyboard_toggle = context.create_element<IconToggle>(footer_left, "icons/Cont.svg", "icons/Keyboard.svg", ToggleSize::Large);
+-            keyboard_toggle->set_checked(single_player_show_keyboard_mappings);
+-            keyboard_toggle->add_checked_callback([this](bool checked) {
+-                this->single_player_show_keyboard_mappings = checked;
+-                this->update_control_mappings();
+-            });
+-        }
+     }
+     {
+         auto footer_right = footer->get_right();
+         footer_right->clear_children();
+         auto reset_to_defaults_button = context.create_element<Button>(footer_right, "Reset to defaults", ButtonStyle::Warning);
+         reset_to_defaults_button->add_pressed_callback([this]() {
+-            recompinput::profiles::reset_profile_bindings(this->selected_profile_index, this->get_player_input_device());
++            for (recompinput::InputDevice device : this->get_row_devices()) {
++                recompinput::profiles::reset_profile_bindings(this->get_profile_for_device(device), device);
++            }
+             this->update_control_mappings();
+         });
+     }
+@@ -523,6 +572,11 @@ void ConfigPageControls::render_control_mappings() {
+         create_game_input_contexts();
+         set_current_profile_index();
+ 
++        const std::vector<recompinput::InputDevice> devices = get_row_devices();
++        if (devices.size() > 1) {
++            context.create_element<GameInputColumnHeader>(body_left_scroll, devices);
++        }
++
+         rows_wrappers.clear();
+         for (auto *section : game_input_sections.get_all_sections()) {
+             if (section->contexts.size() == 0) {
+@@ -537,14 +591,15 @@ void ConfigPageControls::render_control_mappings() {
+                 GameInputRow *row = context.create_element<GameInputRow>(
+                     static_cast<Element*>(section_wrapper),
+                     input_ctx,
++                    devices,
+                     [this, input_id]() {
+                         this->on_option_hover(input_id);
+                     },
+-                    [this](recompinput::GameInput game_input, int input_index) {
+-                        this->on_bind_click(game_input, input_index);
++                    [this](recompinput::GameInput game_input, recompinput::InputDevice device, int input_index) {
++                        this->on_bind_click(game_input, device, input_index);
+                     },
+-                    [this](recompinput::GameInput game_input, bool reset) {
+-                        this->on_clear_or_reset_game_input(game_input, reset);
++                    [this](recompinput::GameInput game_input, recompinput::InputDevice device, bool reset) {
++                        this->on_clear_or_reset_game_input(game_input, device, reset);
+                     }
+                 );
+                 game_input_rows.push_back(row);
+@@ -562,10 +617,24 @@ void ConfigPageControls::render_control_mappings() {
+ 
+ void ConfigPageControls::set_current_profile_index() {
+     if (!multiplayer_enabled) {
+-        selected_profile_index = single_player_show_keyboard_mappings
++        selected_profile_index = recompinput::profiles::get_sp_controller_profile_index();
++    }
++}
++
++std::vector<recompinput::InputDevice> ConfigPageControls::get_row_devices() {
++    if (!multiplayer_enabled) {
++        return { recompinput::InputDevice::Keyboard, recompinput::InputDevice::Controller };
++    }
++    return { get_player_input_device() };
++}
++
++int ConfigPageControls::get_profile_for_device(recompinput::InputDevice device) {
++    if (!multiplayer_enabled) {
++        return device == recompinput::InputDevice::Keyboard
+             ? recompinput::profiles::get_sp_keyboard_profile_index()
+             : recompinput::profiles::get_sp_controller_profile_index();
+     }
++    return selected_profile_index;
+ }
+ 
+ void ConfigPageControls::update_control_mappings() {
+@@ -576,12 +645,13 @@ void ConfigPageControls::update_control_mappings() {
+         return;
+     }
+ 
+-    // Decide section visibility, reset margins
++    const std::vector<recompinput::InputDevice> devices = get_row_devices();
++    const bool any_controller = std::find(devices.begin(), devices.end(), recompinput::InputDevice::Controller) != devices.end();
+     for (auto *wrapper : rows_wrappers) {
+         wrapper->set_margin_top(0.0f);
+         wrapper->set_margin_bottom(0.0f);
+         if (wrapper->is_menu) {
+-            if (get_player_input_device() == recompinput::InputDevice::Keyboard) {
++            if (!any_controller) {
+                 wrapper->display_hide();
+             } else {
+                 wrapper->display_show();
+@@ -612,20 +682,20 @@ void ConfigPageControls::update_control_mappings() {
+         last->set_margin_bottom(8.0f);
+     }
+ 
+-    PlayerBindings game_input_bindings;
+-    for (auto *ctx : game_input_sections.get_all_contexts()) {
+-        game_input_bindings[ctx->input_id] = {};
+-
+-        for (int j = 0; j < recompinput::num_bindings_per_input; j++) {
+-            game_input_bindings[ctx->input_id].push_back(recompinput::profiles::get_input_binding(selected_profile_index, ctx->input_id, j));
++    for (GameInputRow *row : game_input_rows) {
++        const recompinput::GameInput input = row->get_input_id();
++        for (size_t group = 0; group < row->get_group_count(); group++) {
++            const recompinput::InputDevice device = row->get_group_device(group);
++            const bool available = device == recompinput::InputDevice::Controller || !recompinput::get_game_input_is_menu(input);
++            row->set_group_available(group, available);
++            BindingList bindings;
++            const int profile = get_profile_for_device(device);
++            for (int j = 0; j < recompinput::num_bindings_per_input; j++) {
++                bindings.push_back(available ? recompinput::profiles::get_input_binding(profile, input, j) : recompinput::InputField());
++            }
++            row->update_bindings(group, bindings);
+         }
+     }
+-
+-    for (size_t i = 0; i < game_input_rows.size(); i++) {
+-        game_input_rows[i]->update_bindings(
+-            game_input_bindings.at(game_input_rows[i]->get_input_id())
+-        );
+-    }
+ }
+ 
+ recompinput::InputDevice ConfigPageControls::get_player_input_device() {
+@@ -633,25 +703,21 @@ recompinput::InputDevice ConfigPageControls::get_player_input_device() {
+         return recompinput::players::get_player_input_device(this->selected_player);
+     }
+ 
+-    return single_player_show_keyboard_mappings
+-        ? recompinput::InputDevice::Keyboard
+-        : recompinput::InputDevice::Controller;
++    return recompinput::InputDevice::Controller;
+ }
+ 
+-void ConfigPageControls::on_bind_click(recompinput::GameInput game_input, int input_index) {
+-    recompinput::InputDevice device = get_player_input_device();
+-
++void ConfigPageControls::on_bind_click(recompinput::GameInput game_input, recompinput::InputDevice device, int input_index) {
+     recompinput::binding::start_scanning(this->selected_player, game_input, input_index, device);
+     awaiting_binding = true;
+     awaiting_binding_for_menu_action_button = get_game_input_is_menu(game_input);
+ }
+ 
+-void ConfigPageControls::on_clear_or_reset_game_input(recompinput::GameInput game_input, bool reset) {
++void ConfigPageControls::on_clear_or_reset_game_input(recompinput::GameInput game_input, recompinput::InputDevice device, bool reset) {
++    const int profile = get_profile_for_device(device);
+     if (!reset) {
+-        recompinput::profiles::clear_input_binding(selected_profile_index, game_input);
++        recompinput::profiles::clear_input_binding(profile, game_input);
+     } else {
+-        recompinput::InputDevice device = get_player_input_device();
+-        recompinput::profiles::reset_input_binding(selected_profile_index, device, game_input);
++        recompinput::profiles::reset_input_binding(profile, device, game_input);
+     }
+     update_control_mappings();
+ }
+diff --git a/recompui/src/config/ui_config_page_controls.h b/recompui/src/config/ui_config_page_controls.h
+index dd8ff24..4a6d035 100644
+--- a/recompui/src/config/ui_config_page_controls.h
++++ b/recompui/src/config/ui_config_page_controls.h
+@@ -28,24 +28,31 @@ struct GameInputSection {
+ };
+ 
+ using BindingList = std::vector<recompinput::InputField>;
+-// Receives which GameInput to be bound to, and the index of the binding that was clicked
+-using on_bind_click_callback = std::function<void(recompinput::GameInput, int)>;
++using on_bind_click_callback = std::function<void(recompinput::GameInput, recompinput::InputDevice, int)>;
+ // Player index, GameInput to be bound to, and the index of the binding that is being assigned
+ using on_player_bind_callback = std::function<void(int, recompinput::GameInput, int)>;
+ 
+-using on_clear_or_reset_callback = std::function<void(recompinput::GameInput, bool)>;
++using on_clear_or_reset_callback = std::function<void(recompinput::GameInput, recompinput::InputDevice, bool)>;
++
++struct GameInputRowLayout {
++    static constexpr float label_basis = 300.0f;
++    static constexpr float group_basis = 400.0f;
++    static constexpr float side_by_side_label_basis = 240.0f;
++    static constexpr float side_by_side_group_basis = 330.0f;
++};
+ 
+-// One single row of a game input mapping
+ class GameInputRow : public Element {
+ protected:
+     recompinput::GameInput input_id;
+-    BindingList bindings;
++    std::vector<recompinput::InputDevice> devices;
++    std::vector<BindingList> bindings;
+     Element *scroll_buffer = nullptr;
+ 
+     int active_binding_index = -1;
+     bool is_binding = false;
+ 
+-    std::vector<BindingButton*> binding_buttons = {};
++    std::vector<Element*> device_groups = {};
++    std::vector<std::vector<BindingButton*>> binding_buttons = {};
+ 
+     Style active_style;
+     std::function<void()> on_active_callback;
+@@ -57,17 +64,28 @@ public:
+         ResourceId rid,
+         Element *parent,
+         const GameInputContext &input_ctx,
++        const std::vector<recompinput::InputDevice> &devices,
+         std::function<void()> on_active_callback,
+         on_bind_click_callback on_bind_click,
+         on_clear_or_reset_callback on_clear_or_reset
+     );
+     virtual ~GameInputRow();
+-    void update_bindings(BindingList &new_bindings);
++    void update_bindings(size_t group, BindingList &new_bindings);
++    void set_group_available(size_t group, bool available);
++    size_t get_group_count() const { return devices.size(); }
++    recompinput::InputDevice get_group_device(size_t group) const { return devices[group]; }
+     recompinput::GameInput get_input_id() const { return input_id; }
+     void focus_on_first_binding();
+     static constexpr float left_padding = 20.0f;
+ };
+ 
++class GameInputColumnHeader : public Element {
++protected:
++    std::string_view get_type_name() override { return "GameInputColumnHeader"; }
++public:
++    GameInputColumnHeader(ResourceId rid, Element *parent, const std::vector<recompinput::InputDevice> &devices);
++};
++
+ class GameInputRowsWrapper : public Element {
+ protected:
+     std::string_view get_type_name() override { return "GameInputRowsWrapper"; }
+@@ -101,8 +119,6 @@ protected:
+     bool multiplayer_enabled;
+     bool multiplayer_view_mappings;
+ 
+-    bool single_player_show_keyboard_mappings = false;
+-
+     bool awaiting_binding = false;
+     bool awaiting_binding_for_menu_action_button = false;
+ 
+@@ -150,7 +166,6 @@ protected:
+     std::vector<PlayerCard*> player_cards;
+     std::vector<GameInputRowsWrapper*> rows_wrappers;
+     std::vector<GameInputRow*> game_input_rows;
+-    IconToggle *keyboard_toggle;
+     Element *description_container = nullptr;
+     on_player_bind_callback on_player_bind;
+     Element *nav_up_element = nullptr;
+@@ -172,9 +187,10 @@ protected:
+     std::string_view get_type_name() override { return "ConfigPageControls"; }
+ private:
+     void on_option_hover(recompinput::GameInput index);
+-    void on_bind_click(recompinput::GameInput game_input, int input_index);
++    void on_bind_click(recompinput::GameInput game_input, recompinput::InputDevice device, int input_index);
+     void on_clear_or_reset_game_input(
+         recompinput::GameInput game_input,
++        recompinput::InputDevice device,
+         bool reset = false
+     );
+ 
+@@ -197,6 +213,8 @@ private:
+     bool should_show_mappings();
+ 
+     recompinput::InputDevice get_player_input_device();
++    std::vector<recompinput::InputDevice> get_row_devices();
++    int get_profile_for_device(recompinput::InputDevice device);
+ public:
+     ConfigPageControls(ResourceId rid, Element *parent);
+     virtual ~ConfigPageControls();
+diff --git a/recompui/src/config/ui_config_tab_controls.cpp b/recompui/src/config/ui_config_tab_controls.cpp
+index fa39c46..ec1129e 100644
+--- a/recompui/src/config/ui_config_tab_controls.cpp
++++ b/recompui/src/config/ui_config_tab_controls.cpp
+@@ -7,11 +7,12 @@
+ 
+ namespace recompui {
+ 
+-void config::create_controls_tab(const std::string &name) {
++void config::create_controls_tab(const std::string &name, tab_callbacks::create_contents_t create_header) {
+     config::create_tab(
+         name,
+         config::controls::id,
+-        [](ContextId context, Element* parent) {
++        [create_header](ContextId context, Element* parent) {
++            if (create_header) create_header(context, parent);
+             context.create_element<ConfigPageControls>(parent);
+         },
+         nullptr,
+diff --git a/recompui/src/config/ui_config_tab_graphics.cpp b/recompui/src/config/ui_config_tab_graphics.cpp
+index 4fdf81f..8480a96 100644
+--- a/recompui/src/config/ui_config_tab_graphics.cpp
++++ b/recompui/src/config/ui_config_tab_graphics.cpp
+@@ -3,6 +3,13 @@
+ #include "recompui/renderer.h"
+ #include "util/steam_deck.h"
+ 
++#include <SDL.h>
++#include <algorithm>
++#include <cstdio>
++#include <mutex>
++
++extern SDL_Window* window;
++
+ static bool created_graphics_config = false;
+ 
+ namespace recompui {
+@@ -14,15 +21,32 @@ namespace recompui {
+             return config::get_config(config::graphics::id);
+         }
+ 
+-        static ultramodern::renderer::WindowMode wm_default() {
+-            return is_steam_deck() ? ultramodern::renderer::WindowMode::Fullscreen : ultramodern::renderer::WindowMode::Windowed;
++        enum class WindowModeOption : uint32_t {
++            Windowed = 0,
++            Borderless = 1,
++            Fullscreen = 2,
++        };
++
++        static WindowModeOption wm_default() {
++            return is_steam_deck() ? WindowModeOption::Borderless : WindowModeOption::Windowed;
+         }
+ 
++        constexpr uint32_t display_choices = 8;
++        static constexpr const char *display_help =
++            "Selects the display the game appears on. Borderless and Fullscreen fill it; a window is centred on it. "
++            "The game opens on the display it last used.";
++
+         using EnumOptionVector = const std::vector<recomp::config::ConfigOptionEnumOption>;
+         static EnumOptionVector resolution_options = {
+             {ultramodern::renderer::Resolution::Original, "Original", "Original"},
+             {ultramodern::renderer::Resolution::Original2x, "Original2x", "Original 2x"},
+             {ultramodern::renderer::Resolution::Auto, "Auto", "Auto"},
++            {ultramodern::renderer::Resolution::Fixed720p, "720p", "720p"},
++            {ultramodern::renderer::Resolution::Fixed900p, "900p", "900p"},
++            {ultramodern::renderer::Resolution::Fixed1080p, "1080p", "1080p"},
++            {ultramodern::renderer::Resolution::Fixed1440p, "1440p", "1440p"},
++            {ultramodern::renderer::Resolution::Fixed2160p, "2160p", "2160p / 4K"},
++            {ultramodern::renderer::Resolution::Fixed4320p, "4320p", "4320p / 8K"},
+         };
+ 
+         enum class DownsamplingOption {
+@@ -37,9 +61,24 @@ namespace recompui {
+         };
+ 
+         static EnumOptionVector window_mode_options = {
+-            {ultramodern::renderer::WindowMode::Windowed, "Windowed"},
+-            {ultramodern::renderer::WindowMode::Fullscreen, "Fullscreen"}
++            {WindowModeOption::Windowed, "Windowed", "Windowed"},
++            {WindowModeOption::Borderless, "Fullscreen", "Borderless"},
++            {WindowModeOption::Fullscreen, "Exclusive", "Fullscreen"},
++        };
++
++        static EnumOptionVector display_options = {
++            {0u, "1", "1"}, {1u, "2", "2"}, {2u, "3", "3"}, {3u, "4", "4"},
++            {4u, "5", "5"}, {5u, "6", "6"}, {6u, "7", "7"}, {7u, "8", "8"},
++        };
++
++        struct WindowRequest {
++            WindowModeOption mode = WindowModeOption::Windowed;
++            uint32_t display = 0;
++            uint64_t serial = 0;
+         };
++        static std::mutex window_request_mutex;
++        static WindowRequest window_request;
++        static WindowModeOption last_full_mode = WindowModeOption::Borderless;
+ 
+         #if defined(_WIN32)
+         #define ALLOW_D3D12
+@@ -98,6 +137,7 @@ namespace recompui {
+         static const std::string get_downsampling_details(ultramodern::renderer::Resolution res_option, DownsamplingOption ds_option) {
+             switch (res_option) {
+                 default:
++                    return "Downsampling is available with Original and Original 2x resolution";
+                 case ultramodern::renderer::Resolution::Auto:
+                     return "Downsampling is not available at auto resolution";
+                 case ultramodern::renderer::Resolution::Original:
+@@ -166,7 +206,15 @@ namespace recompui {
+             ultramodern::renderer::GraphicsConfig new_config;
+             new_config.developer_mode = get_graphics_bool_value(graphics::options::developer_mode);
+             new_config.res_option = get_graphics_enum_value<ultramodern::renderer::Resolution>(graphics::options::res_option);
+-            new_config.wm_option = get_graphics_enum_value<ultramodern::renderer::WindowMode>(graphics::options::wm_option);
++            const WindowModeOption window_mode = get_graphics_enum_value<WindowModeOption>(graphics::options::wm_option);
++            new_config.wm_option = window_mode == WindowModeOption::Windowed ?
++                ultramodern::renderer::WindowMode::Windowed : ultramodern::renderer::WindowMode::Fullscreen;
++            {
++                std::lock_guard lock{window_request_mutex};
++                window_request.mode = window_mode;
++                window_request.display = get_graphics_enum_value<uint32_t>(graphics::options::display_option);
++                ++window_request.serial;
++            }
+             new_config.hr_option = get_graphics_enum_value<ultramodern::renderer::HUDRatioMode>(graphics::options::hr_option);
+             new_config.api_option = get_graphics_enum_value<ultramodern::renderer::GraphicsApi>(graphics::options::api_option);
+             new_config.ar_option = get_graphics_enum_value<ultramodern::renderer::AspectRatio>(graphics::options::ar_option);
+@@ -210,14 +258,151 @@ namespace recompui {
+         }
+ 
+         void graphics::toggle_fullscreen() {
+-            auto current_wm = get_graphics_enum_value<ultramodern::renderer::WindowMode>(graphics::options::wm_option, OptionChangeContext::Temporary);
+-            auto new_wm = current_wm == ultramodern::renderer::WindowMode::Windowed ? ultramodern::renderer::WindowMode::Fullscreen : ultramodern::renderer::WindowMode::Windowed;
++            auto current_wm = get_graphics_enum_value<WindowModeOption>(graphics::options::wm_option, OptionChangeContext::Temporary);
++            if (current_wm != WindowModeOption::Windowed) last_full_mode = current_wm;
++            auto new_wm = current_wm == WindowModeOption::Windowed ? last_full_mode : WindowModeOption::Windowed;
+             get_graphics_config().set_option_value(graphics::options::wm_option, static_cast<uint32_t>(new_wm));
+             get_graphics_config().apply_option_value(graphics::options::wm_option);
+             apply_graphics_config();
+         }
+ 
+-        recomp::config::Config &create_graphics_tab(const std::string &name) {
++        static bool exclusive_display_mode(int display, SDL_DisplayMode &mode) {
++            SDL_DisplayMode desktop{};
++            if (SDL_GetDesktopDisplayMode(display, &desktop) != 0) return false;
++            mode = desktop;
++            const int count = SDL_GetNumDisplayModes(display);
++            for (int i = 0; i < count; i++) {
++                SDL_DisplayMode candidate{};
++                if (SDL_GetDisplayMode(display, i, &candidate) != 0) continue;
++                if (candidate.w == desktop.w && candidate.h == desktop.h && candidate.refresh_rate > mode.refresh_rate) {
++                    mode = candidate;
++                }
++            }
++            return true;
++        }
++
++        static std::string display_description(int display) {
++            const char *name = SDL_GetDisplayName(display);
++            SDL_DisplayMode mode{};
++            std::string text = "Display " + std::to_string(display + 1) + ": " + (name != nullptr ? name : "Unknown display");
++            if (SDL_GetDesktopDisplayMode(display, &mode) == 0) {
++                text += ", " + std::to_string(mode.w) + " x " + std::to_string(mode.h);
++                if (mode.refresh_rate > 0) text += " at " + std::to_string(mode.refresh_rate) + " Hz";
++            }
++            return text;
++        }
++
++        static void place_window(WindowModeOption mode, int display) {
++            const Uint32 flags = SDL_GetWindowFlags(window);
++            const bool fullscreen = (flags & SDL_WINDOW_FULLSCREEN) != 0;
++            const bool desktop = (flags & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN_DESKTOP;
++            const int current = SDL_GetWindowDisplayIndex(window);
++            const bool kind_changes = mode == WindowModeOption::Windowed ||
++                (mode == WindowModeOption::Borderless) != desktop;
++            if (fullscreen && (current != display || kind_changes)) {
++                SDL_SetWindowFullscreen(window, 0);
++            }
++            if (current != display) {
++                const bool maximized = (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0;
++                if (maximized) SDL_RestoreWindow(window);
++                SDL_Rect usable{};
++                if (SDL_GetDisplayUsableBounds(display, &usable) == 0) {
++                    int width = 0, height = 0;
++                    SDL_GetWindowSize(window, &width, &height);
++                    int top = 0, left = 0, bottom = 0, right = 0;
++                    SDL_GetWindowBordersSize(window, &top, &left, &bottom, &right);
++                    const int fit_width = std::max(320, usable.w - left - right);
++                    const int fit_height = std::max(240, usable.h - top - bottom);
++                    if (width > fit_width || height > fit_height) {
++                        SDL_SetWindowSize(window, std::min(width, fit_width), std::min(height, fit_height));
++                    }
++                }
++                SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED_DISPLAY(display), SDL_WINDOWPOS_CENTERED_DISPLAY(display));
++                if (maximized && mode == WindowModeOption::Windowed) SDL_MaximizeWindow(window);
++            }
++            if (mode == WindowModeOption::Borderless && !(fullscreen && desktop && current == display)) {
++                SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP);
++            }
++            else if (mode == WindowModeOption::Fullscreen) {
++                SDL_DisplayMode target{};
++                if (exclusive_display_mode(display, target)) SDL_SetWindowDisplayMode(window, &target);
++                SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN);
++            }
++        }
++
++        static void reflect_display(uint32_t display) {
++            recomp::config::Config &config = get_graphics_config();
++            if (std::get<uint32_t>(config.get_option_value(graphics::options::display_option)) != display ||
++                std::get<uint32_t>(config.get_temp_option_value(graphics::options::display_option)) != display) {
++                config.set_option_value(graphics::options::display_option, display);
++                config.apply_option_value(graphics::options::display_option);
++            }
++            std::lock_guard lock{window_request_mutex};
++            window_request.display = display;
++        }
++
++        void graphics::update_window() {
++            if (window == nullptr || !created_graphics_config) return;
++            static bool initialized = false;
++            static uint64_t seen_serial = 0;
++            static WindowModeOption applied_mode = WindowModeOption::Windowed;
++            static int applied_display = -1;
++            static std::string published;
++
++            const int count = std::clamp(SDL_GetNumVideoDisplays(), 1, int(display_choices));
++            int current = SDL_GetWindowDisplayIndex(window);
++            if (current < 0 || current >= int(display_choices)) current = 0;
++
++            std::string details = display_description(current);
++            std::string list;
++            for (int i = 0; i < count; i++) list += "<br />" + display_description(i);
++            if (details + list != published) {
++                published = details + list;
++                recomp::config::Config &config = get_graphics_config();
++                for (uint32_t i = 0; i < display_choices; i++) {
++                    config.update_enum_option_disabled(graphics::options::display_option, i, int(i) >= count);
++                }
++                config.update_option_enum_details(graphics::options::display_option, details);
++                config.update_option_description(graphics::options::display_option,
++                    std::string(display_help) + "<br />" + list);
++            }
++
++            WindowRequest request;
++            {
++                std::lock_guard lock{window_request_mutex};
++                request = window_request;
++            }
++            if (!initialized) {
++                initialized = true;
++                reflect_display(uint32_t(current));
++                applied_display = current;
++                seen_serial = request.serial;
++                applied_mode = request.mode;
++                if (request.mode != WindowModeOption::Windowed) place_window(request.mode, current);
++                return;
++            }
++            if (request.serial != seen_serial) {
++                seen_serial = request.serial;
++                const int target = int(request.display) < count ? int(request.display) : current;
++                if (request.mode != applied_mode || target != current) {
++                    if (request.mode != WindowModeOption::Windowed) last_full_mode = request.mode;
++                    place_window(request.mode, target);
++                    applied_mode = request.mode;
++                    applied_display = target;
++                    if (target != int(request.display)) reflect_display(uint32_t(target));
++                }
++                return;
++            }
++            if (current != applied_display) {
++                applied_display = current;
++                reflect_display(uint32_t(current));
++            }
++        }
++
++        recomp::config::Config &create_graphics_tab(const std::string &name, int max_manual_framerate) {
++            if (max_manual_framerate < 20) {
++                throw std::invalid_argument("Manual framerate maximum must be at least 20");
++            }
+             created_graphics_config = true;
+ 
+             recomp::config::Config &config = recompui::config::create_config_tab(name, graphics::id, true);
+@@ -235,7 +420,7 @@ namespace recompui {
+             config.add_enum_option(
+                 graphics::options::res_option,
+                 "Resolution",
+-                "Sets the output resolution of the game. <recomp-color primary>Original</recomp-color> matches the game's original 240p resolution. <recomp-color primary>Original 2x</recomp-color> will render at 480p. <recomp-color primary>Auto</recomp-color> will scale based on the game window's resolution.",
++                "Selects the internal render resolution. Auto follows the window. Fixed presets select the full-frame height; width follows the aspect ratio, including ultrawide. Original and Original 2x retain the game's native resolution options.",
+                 resolution_options,
+                 ultramodern::renderer::Resolution::Auto
+             );
+@@ -271,11 +456,17 @@ namespace recompui {
+                 config.add_option_disable_dependency(
+                     graphics::options::ds_option,
+                     graphics::options::res_option,
+-                    ultramodern::renderer::Resolution::Auto
++                    ultramodern::renderer::Resolution::Auto,
++                    ultramodern::renderer::Resolution::Fixed720p,
++                    ultramodern::renderer::Resolution::Fixed900p,
++                    ultramodern::renderer::Resolution::Fixed1080p,
++                    ultramodern::renderer::Resolution::Fixed1440p,
++                    ultramodern::renderer::Resolution::Fixed2160p,
++                    ultramodern::renderer::Resolution::Fixed4320p
+                 );
+     
+                 config.on_json_parse_option(graphics::options::ds_option, [](const nlohmann::json& j) {
+-                    return j.get<uint32_t>();
++                    return j == 2 ? 2u : j == 4 ? 4u : 0u;
+                 });
+     
+                 config.on_json_serialize_option(graphics::options::ds_option, [](const recomp::config::ConfigValueVariant& value) {
+@@ -294,11 +485,22 @@ namespace recompui {
+             config.add_enum_option(
+                 graphics::options::wm_option,
+                 "Window Mode",
+-                "Sets whether the game should display <recomp-color primary>Windowed</recomp-color> or <recomp-color primary>Fullscreen</recomp-color>. You can also use <recomp-color primary>F11</recomp-color> or <recomp-color primary>Alt + Enter</recomp-color> to toggle this option.",
++                "<recomp-color primary>Windowed</recomp-color> shows the game in a resizable window. "
++                "<recomp-color primary>Borderless</recomp-color> fills the selected display with a borderless window, so other windows can appear over it. "
++                "<recomp-color primary>Fullscreen</recomp-color> takes the display itself at its desktop resolution and highest refresh rate. "
++                "<recomp-color primary>F11</recomp-color> or <recomp-color primary>Alt + Enter</recomp-color> switches between Windowed and the last fullscreen mode.",
+                 window_mode_options,
+                 wm_default()
+             );
+ 
++            config.add_enum_option(
++                graphics::options::display_option,
++                "Display",
++                display_help,
++                display_options,
++                0u
++            );
++
+             config.add_enum_option(
+                 graphics::options::rr_option,
+                 "Framerate",
+@@ -311,7 +513,7 @@ namespace recompui {
+                 graphics::options::rr_manual_value,
+                 "",
+                 get_framerate_text(60),
+-                20.0, 240.0, 1.0, 0, false, 60.0
++                20.0, double(max_manual_framerate), 1.0, 0, false, 60.0
+             );
+             {
+                 config.add_option_hidden_dependency(
+diff --git a/recompui/src/elements/ui_config_page.cpp b/recompui/src/elements/ui_config_page.cpp
+index b839753..1f2aa36 100644
+--- a/recompui/src/elements/ui_config_page.cpp
++++ b/recompui/src/elements/ui_config_page.cpp
+@@ -25,6 +25,7 @@ namespace recompui {
+         set_justify_content(JustifyContent::SpaceBetween);
+         set_width(100.0f, Unit::Percent);
+         set_height_auto();
++        set_flex_shrink(0.0f);
+         set_as_navigation_container(NavigationType::Horizontal);
+ 
+         set_padding_top(headerFooterPaddingVert);
+@@ -32,7 +33,7 @@ namespace recompui {
+         set_padding_left(headerFooterPaddingHorz);
+         set_padding_right(headerFooterPaddingHorz);
+ 
+-        set_background_color(theme::color::BGShadow);
++        set_background_color(is_header ? theme::color::Background1 : theme::color::BGShadow);
+ 
+         const float border_width = theme::border::width;
+         const recompui::theme::color border_color = theme::color::BorderSoft;
+@@ -49,9 +50,12 @@ namespace recompui {
+         ContextId context = get_current_context();
+         left = context.create_element<Container>(this, FlexDirection::Row, JustifyContent::FlexStart, 0);
+         set_header_footer_side_styles(left);
++        left->set_flex_grow(1.0f);
++        left->set_min_width(0.0f);
+ 
+         right = context.create_element<Container>(this, FlexDirection::Row, JustifyContent::FlexEnd, 0);
+         set_header_footer_side_styles(right);
++        right->set_flex_shrink(0.0f);
+     }
+ 
+     void ConfigHeaderFooter::hide() {
+diff --git a/recompui/src/elements/ui_element.cpp b/recompui/src/elements/ui_element.cpp
+index 4517152..1416583 100644
+--- a/recompui/src/elements/ui_element.cpp
++++ b/recompui/src/elements/ui_element.cpp
+@@ -596,6 +596,15 @@ void Element::register_callback(ContextId context, PTR(void) callback, PTR(void)
+     callbacks.emplace_back(UICallback{.context = context, .callback = callback, .userdata = userdata});
+ }
+ 
++void Element::enable_menu_events() {
++    if (!(events_enabled & Events(EventType::MenuAction))) {
++        if (!(events_enabled & Events(EventType::Navigate))) {
++            base->AddEventListener(Rml::EventId::Keydown, this);
++        }
++        events_enabled |= Events(EventType::MenuAction);
++    }
++}
++
+ Element *Element::select_add_option(std::string_view text, std::string_view value) {
+     if (base->GetTagName() != "select") {
+         return nullptr;
+diff --git a/recompui/src/elements/ui_element.h b/recompui/src/elements/ui_element.h
+index 34eec3f..1f2e0a6 100644
+--- a/recompui/src/elements/ui_element.h
++++ b/recompui/src/elements/ui_element.h
+@@ -151,6 +151,7 @@ public:
+     void blur();
+     void queue_update();
+     void register_callback(ContextId context, PTR(void) callback, PTR(void) userdata);
++    void enable_menu_events();
+     uint32_t get_input_value_u32();
+     float get_input_value_float();
+     double get_input_value_double();
+diff --git a/recompui/src/elements/ui_radio.cpp b/recompui/src/elements/ui_radio.cpp
+index 7e5c18d..7106f07 100644
+--- a/recompui/src/elements/ui_radio.cpp
++++ b/recompui/src/elements/ui_radio.cpp
+@@ -20,6 +20,7 @@ namespace recompui {
+         set_padding_bottom(8.0f - theme::border::width);
+         set_text_transform(TextTransform::Uppercase);
+         set_height_auto();
++        set_flex_shrink(0.0f);
+         set_opacity(1.0f);
+         hover_style.set_color(theme::color::WhiteA80);
+         checked_style.set_color(theme::color::White);
+@@ -128,6 +129,8 @@ namespace recompui {
+ 
+     Radio::Radio(ResourceId rid, Element *parent) : Container(rid, parent, FlexDirection::Row, JustifyContent::FlexStart, Events(EventType::Focus, EventType::Update, EventType::Enable)) {
+         set_gap(24.0f);
++        set_width(100.0f, Unit::Percent);
++        set_flex_wrap(FlexWrap::Wrap);
+         set_align_items(AlignItems::FlexStart);
+         // enable_focus();
+         set_as_navigation_container(NavigationType::Horizontal);
+diff --git a/recompui/src/elements/ui_select.cpp b/recompui/src/elements/ui_select.cpp
+index e289e9e..5f461ea 100644
+--- a/recompui/src/elements/ui_select.cpp
++++ b/recompui/src/elements/ui_select.cpp
+@@ -188,8 +188,11 @@ namespace recompui {
+         selectvalue_element.set_position(Position::Absolute);
+         selectvalue_element.set_top(50.0f, recompui::Unit::Percent);
+         selectvalue_element.set_left(select_element_padding);
++        selectvalue_element.set_right(select_element_padding * 2.0f + select_element_caret_size);
+         selectvalue_element.set_width_auto();
+         selectvalue_element.set_height_auto();
++        selectvalue_element.set_white_space(WhiteSpace::Nowrap);
++        selectvalue_element.set_overflow(Overflow::Hidden);
+         selectvalue_element.set_translate_2D(0.0f, -50.0f, recompui::Unit::Percent);
+ 
+         Element selectarrow_element = get_element_with_tag_name(select_element_selectarrow);
+diff --git a/recompui/src/elements/ui_tab_set.cpp b/recompui/src/elements/ui_tab_set.cpp
+index 2c5dc52..a8ed325 100644
+--- a/recompui/src/elements/ui_tab_set.cpp
++++ b/recompui/src/elements/ui_tab_set.cpp
+@@ -10,6 +10,8 @@ Tab::Tab(ResourceId rid, Element *parent, int tab_index, std::string_view text,
+     this->on_select_tab = std::move(on_select_tab);
+     set_visible(true);
+     set_position(Position::Relative);
++    set_flex_shrink(0.0f);
++    set_white_space(WhiteSpace::Nowrap);
+     set_margin(0);
+     set_padding_top(tab_vertical_padding);
+     set_padding_bottom(tab_vertical_padding);
+@@ -115,6 +117,9 @@ TabSet::TabSet(ResourceId rid, Element *parent) :
+ {
+     set_display(Display::Flex);
+     set_flex_direction(FlexDirection::Row);
++    set_flex_wrap(FlexWrap::Wrap);
++    set_width(100.0f, Unit::Percent);
++    set_min_width(0.0f);
+     set_justify_content(JustifyContent::FlexStart);
+     set_align_items(AlignItems::Stretch);
+     set_gap(0.0f);
+diff --git a/recompui/src/renderer/rt64_render_context.cpp b/recompui/src/renderer/rt64_render_context.cpp
+index a7954c7..e5114ad 100644
+--- a/recompui/src/renderer/rt64_render_context.cpp
++++ b/recompui/src/renderer/rt64_render_context.cpp
+@@ -1,14 +1,17 @@
+ #include <memory>
++#include <atomic>
+ #include <cstring>
+ #include <variant>
+ #include <algorithm>
+ 
+ #include "hle/rt64_application.h"
++#include "render/rt64_raster_shader_cache.h"
+ #include "rt64_render_hooks.h"
+ #include "overloaded.h"
+ 
+ #include "ultramodern/ultramodern.hpp"
+ #include "ultramodern/config.hpp"
++#include "librecomp/game.hpp"
+ 
+ #include "renderer.h"
+ #include "recompui/recompui.h"
+@@ -21,6 +24,10 @@ static RT64::UserConfiguration::Antialiasing device_max_msaa = RT64::UserConfigu
+ static bool sample_positions_supported = false;
+ static bool high_precision_fb_enabled = false;
+ 
++static std::atomic<bool> raster_lighting_requested{false};
++static std::atomic<bool> raster_lighting_enabled{false};
++static std::atomic<bool> raster_lighting_ready{false};
++
+ static uint8_t DMEM[0x1000];
+ static uint8_t IMEM[0x1000];
+ 
+@@ -140,6 +147,18 @@ RT64::EnhancementConfiguration::Presentation::Mode to_rt64(ultramodern::renderer
+ 
+ void set_application_user_config(RT64::Application* application, const ultramodern::renderer::GraphicsConfig& config) {
+     switch (config.res_option) {
++        case ultramodern::renderer::Resolution::Fixed720p:
++        case ultramodern::renderer::Resolution::Fixed900p:
++        case ultramodern::renderer::Resolution::Fixed1080p:
++        case ultramodern::renderer::Resolution::Fixed1440p:
++        case ultramodern::renderer::Resolution::Fixed2160p:
++        case ultramodern::renderer::Resolution::Fixed4320p: {
++            constexpr int heights[] = {720, 900, 1080, 1440, 2160, 4320};
++            application->userConfig.resolution = RT64::UserConfiguration::Resolution::FixedHeight;
++            application->userConfig.resolutionHeight = heights[int(config.res_option) - int(ultramodern::renderer::Resolution::Fixed720p)];
++            application->userConfig.downsampleMultiplier = 1;
++            break;
++        }
+         default:
+         case ultramodern::renderer::Resolution::Auto:
+             application->userConfig.resolution = RT64::UserConfiguration::Resolution::WindowIntegerScale;
+@@ -218,6 +237,9 @@ ultramodern::renderer::GraphicsApi map_graphics_api(RT64::UserConfiguration::Gra
+ }
+ 
+ renderer::RT64Context::RT64Context(uint8_t* rdram, ultramodern::renderer::WindowHandle window_handle, ultramodern::renderer::PresentationMode presentation_mode, bool debug) {
++    raster_lighting_requested.store(false, std::memory_order_relaxed);
++    raster_lighting_enabled.store(false, std::memory_order_relaxed);
++    raster_lighting_ready.store(false, std::memory_order_release);
+     static unsigned char dummy_rom_header[0x40];
+     recompui::set_render_hooks();
+ 
+@@ -269,6 +291,8 @@ renderer::RT64Context::RT64Context(uint8_t* rdram, ultramodern::renderer::Window
+     // Set up the RT64 application configuration fields.
+     RT64::ApplicationConfiguration appConfig;
+     appConfig.useConfigurationFile = false;
++    appConfig.detectDataPath = false;
++    appConfig.dataPath = recomp::get_config_path() / "renderer";
+ 
+     // Create the RT64 application.
+     app = std::make_unique<RT64::Application>(appCore, appConfig);
+@@ -313,8 +337,6 @@ renderer::RT64Context::RT64Context(uint8_t* rdram, ultramodern::renderer::Window
+         return;
+     }
+ 
+-    // Set the application's fullscreen state.
+-    app->setFullScreen(cur_config.wm_option == ultramodern::renderer::WindowMode::Fullscreen);
+ 
+     // Check if the selected device actually supports MSAA sample positions and MSAA for for the formats that will be used
+     // and downgrade the configuration accordingly.
+@@ -338,6 +360,7 @@ renderer::RT64Context::RT64Context(uint8_t* rdram, ultramodern::renderer::Window
+ renderer::RT64Context::~RT64Context() = default;
+ 
+ void renderer::RT64Context::send_dl(const OSTask* task) {
++    check_raster_lighting_preparation();
+     check_texture_pack_actions();
+     app->state->rsp->reset();
+     app->interpreter->loadUCodeGBI(task->t.ucode & 0x3FFFFFF, task->t.ucode_data & 0x3FFFFFF, true);
+@@ -356,11 +379,20 @@ void renderer::RT64Context::send_dummy_workload(uint32_t fb_address) {
+ }
+ 
+ void renderer::RT64Context::update_screen() {
++    check_raster_lighting_preparation();
+     check_refresh_rate_changes();
+     app->updateScreen();
++    if (!raster_lighting_enabled.load(std::memory_order_acquire) &&
++        !app->state->rasterLightingForList && app->rasterShaderCache->isRasterLightingReady()) {
++        raster_lighting_ready.store(false, std::memory_order_release);
++        app->releaseRasterLighting();
++    }
+ }
+ 
+ void renderer::RT64Context::shutdown() {
++    raster_lighting_requested.store(false, std::memory_order_relaxed);
++    raster_lighting_enabled.store(false, std::memory_order_relaxed);
++    raster_lighting_ready.store(false, std::memory_order_release);
+     if (app != nullptr) {
+         app->end();
+     }
+@@ -371,10 +403,6 @@ bool renderer::RT64Context::update_config(const ultramodern::renderer::GraphicsC
+         return false;
+     }
+ 
+-    if (new_config.wm_option != old_config.wm_option) {
+-        app->setFullScreen(new_config.wm_option == ultramodern::renderer::WindowMode::Fullscreen);
+-    }
+-
+     set_application_user_config(app.get(), new_config);
+ 
+     // When updating the user configuration, only discard framebuffers if an option was changed that affects the resolution.
+@@ -385,6 +413,7 @@ bool renderer::RT64Context::update_config(const ultramodern::renderer::GraphicsC
+     app->updateUserConfig(resolution_changed || aspect_ratio_changed || downsampling_changed || msaa_changed);
+ 
+     if (msaa_changed) {
++        raster_lighting_ready.store(false, std::memory_order_release);
+         app->updateMultisampling();
+     }
+     return true;
+@@ -413,12 +442,28 @@ float renderer::RT64Context::get_resolution_scale() const {
+             }
+         case RT64::UserConfiguration::Resolution::Manual:
+             return float(app->userConfig.resolutionMultiplier);
++        case RT64::UserConfiguration::Resolution::FixedHeight:
++            return float(app->userConfig.resolutionHeight) / ReferenceHeight;
+         case RT64::UserConfiguration::Resolution::Original:
+         default:
+             return 1.0f;
+     }
+ }
+ 
++bool renderer::request_raster_lighting(bool enabled) {
++    if (!enabled) raster_lighting_ready.store(false, std::memory_order_release);
++    raster_lighting_enabled.store(enabled, std::memory_order_release);
++    raster_lighting_requested.store(enabled, std::memory_order_release);
++    return enabled && raster_lighting_ready.load(std::memory_order_acquire);
++}
++
++void renderer::RT64Context::check_raster_lighting_preparation() {
++    if (!raster_lighting_requested.exchange(false, std::memory_order_acq_rel) ||
++        !raster_lighting_enabled.load(std::memory_order_acquire)) return;
++    app->rasterShaderCache->requestRasterLighting();
++    raster_lighting_ready.store(app->rasterShaderCache->isRasterLightingReady(), std::memory_order_release);
++}
++
+ void renderer::RT64Context::check_texture_pack_actions() {
+     bool packs_changed = false;
+     TexturePackAction cur_action;

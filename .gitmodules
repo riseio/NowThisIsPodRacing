@@ -1,0 +1,18 @@
+[submodule "lib/N64ModernRuntime"]
+	path = lib/N64ModernRuntime
+	url = https://github.com/N64Recomp/N64ModernRuntime.git
+[submodule "lib/RecompFrontend"]
+	path = lib/RecompFrontend
+	url = https://github.com/N64Recomp/RecompFrontend.git
+[submodule "lib/rt64"]
+	path = lib/rt64
+	url = https://github.com/rt64/rt64.git
+[submodule "lib/mbedtls"]
+	path = lib/mbedtls
+	url = https://github.com/Mbed-TLS/mbedtls.git
+[submodule "lib/libdatachannel"]
+	path = lib/libdatachannel
+	url = https://github.com/paullouisageneau/libdatachannel.git
+[submodule "lib/libplum"]
+	path = lib/libplum
+	url = https://github.com/paullouisageneau/libplum.git

@@ -1,0 +1,18 @@
+diff --git a/src/upnp.c b/src/upnp.c
+index ba1f9e6..3d9cfb4 100644
+--- a/src/upnp.c
++++ b/src/upnp.c
+@@ -52,6 +52,13 @@ int upnp_init(protocol_state_t *state) {
+ 		goto error;
+ 	}
+ 
++	addr_record_t local;
++	if (net_get_default_interface(AF_INET, &local) == 0 && local.addr.ss_family == AF_INET) {
++		struct in_addr iface = ((const struct sockaddr_in *)&local.addr)->sin_addr;
++		if (setsockopt(impl->sock, IPPROTO_IP, IP_MULTICAST_IF, (const char *)&iface, sizeof(iface)) != 0)
++			PLUM_LOG_WARN("Unable to select the SSDP multicast interface");
++	}
++
+ 	return PROTOCOL_ERR_SUCCESS;
+ 
+ error:

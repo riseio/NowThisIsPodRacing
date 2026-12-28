@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Now This Is Pod Racing
+Comment=Static recompilation of the N64 Pod Racer game
+Exec=NowThisIsPodRacing
+Icon=nowthisispodracing
+Categories=Game;
+Terminal=false
+StartupWMClass=NowThisIsPodRacing

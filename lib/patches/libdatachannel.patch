@@ -1,0 +1,179 @@
+diff --git a/src/impl/pollservice.cpp b/src/impl/pollservice.cpp
+index 48f098a..3fac1f4 100644
+--- a/src/impl/pollservice.cpp
++++ b/src/impl/pollservice.cpp
+@@ -39,7 +39,7 @@ void PollService::start() {
+ 
+ void PollService::join() {
+ 	std::unique_lock lock(mMutex);
+-	if (std::exchange(mStopped, true))
++	if (mStopped.exchange(true))
+ 		return;
+ 
+ 	lock.unlock();
+@@ -59,7 +59,7 @@ void PollService::add(socket_t sock, Params params) {
+ 	PLOG_VERBOSE << "Registering socket in poll service, direction=" << params.direction;
+ 	auto until = params.timeout ? std::make_optional(clock::now() + *params.timeout) : nullopt;
+ 	assert(mSocks);
+-	mSocks->insert_or_assign(sock, SocketEntry{std::move(params), std::move(until)});
++	mSocks->insert_or_assign(sock, SocketEntry{std::move(params), std::move(until), ++mGeneration});
+ 
+ 	assert(mInterrupter);
+ 	mInterrupter->interrupt();
+@@ -75,17 +75,22 @@ void PollService::remove(socket_t sock) {
+ 
+ 	assert(mInterrupter);
+ 	mInterrupter->interrupt();
++	std::lock_guard pollLock(mPollMutex);
+ }
+ 
+-void PollService::prepare(std::vector<struct pollfd> &pfds, optional<clock::time_point> &next) {
++void PollService::prepare(std::vector<struct pollfd> &pfds, std::vector<uint64_t> &generations,
++                          optional<clock::time_point> &next, std::unique_lock<std::mutex> &pollLock) {
+ 	std::unique_lock lock(mMutex);
+ 	pfds.resize(1 + mSocks->size());
++	generations.resize(pfds.size());
+ 	next.reset();
+ 
+ 	auto it = pfds.begin();
+ 	mInterrupter->prepare(*it++);
++	auto generation = generations.begin() + 1;
+ 	for (const auto &[sock, entry] : *mSocks) {
+ 		it->fd = sock;
++		*generation++ = entry.generation;
+ 		switch (entry.params.direction) {
+ 		case Direction::In:
+ 			it->events = POLLIN;
+@@ -102,9 +107,10 @@ void PollService::prepare(std::vector<struct pollfd> &pfds, optional<clock::time
+ 
+ 		++it;
+ 	}
++	pollLock.lock();
+ }
+ 
+-void PollService::process(std::vector<struct pollfd> &pfds) {
++void PollService::process(std::vector<struct pollfd> &pfds, const std::vector<uint64_t> &generations) {
+ 	using Callback = decltype(std::declval<Params>().callback);
+ 	std::vector<std::pair<Callback, Event>> todo;
+ 	{
+@@ -116,7 +122,7 @@ void PollService::process(std::vector<struct pollfd> &pfds) {
+ 		while (it != pfds.end()) {
+ 			socket_t sock = it->fd;
+ 			auto jt = mSocks->find(sock);
+-			if (jt != mSocks->end()) {
++			if (jt != mSocks->end() && jt->second.generation == generations[it - pfds.begin()]) {
+ 				try {
+ 					auto &entry = jt->second;
+ 					const auto &params = entry.params;
+@@ -172,9 +178,11 @@ void PollService::runLoop() {
+ 	try {
+ 		assert(mSocks);
+ 		std::vector<struct pollfd> pfds;
++		std::vector<uint64_t> generations;
+ 		optional<clock::time_point> next;
+ 		while (!mStopped) {
+-			prepare(pfds, next);
++			std::unique_lock<std::mutex> pollLock(mPollMutex, std::defer_lock);
++			prepare(pfds, generations, next, pollLock);
+ 
+ 			int ret;
+ 			do {
+@@ -194,6 +202,7 @@ void PollService::runLoop() {
+ 				PLOG_VERBOSE << "Exiting poll";
+ 
+ 			} while (ret < 0 && (sockerrno == SEINTR || sockerrno == SEAGAIN));
++			pollLock.unlock();
+ 
+ 			if (ret < 0) {
+ #ifdef _WIN32
+@@ -203,7 +212,7 @@ void PollService::runLoop() {
+ 				throw std::runtime_error("poll failed, errno=" + std::to_string(sockerrno));
+ 			}
+ 
+-			process(pfds);
++			process(pfds, generations);
+ 		}
+ 	} catch (const std::exception &e) {
+ 		PLOG_FATAL << "Poll service failed: " << e.what();
+diff --git a/src/impl/pollservice.hpp b/src/impl/pollservice.hpp
+index d0fd6e7..5d192a4 100644
+--- a/src/impl/pollservice.hpp
++++ b/src/impl/pollservice.hpp
+@@ -17,6 +17,8 @@
+ #if RTC_ENABLE_WEBSOCKET
+ 
+ #include <chrono>
++#include <atomic>
++#include <cstdint>
+ #include <functional>
+ #include <mutex>
+ #include <thread>
+@@ -55,13 +57,15 @@ private:
+ 	PollService();
+ 	~PollService();
+ 
+-	void prepare(std::vector<struct pollfd> &pfds, optional<clock::time_point> &next);
+-	void process(std::vector<struct pollfd> &pfds);
++	void prepare(std::vector<struct pollfd> &pfds, std::vector<uint64_t> &generations,
++	             optional<clock::time_point> &next, std::unique_lock<std::mutex> &pollLock);
++	void process(std::vector<struct pollfd> &pfds, const std::vector<uint64_t> &generations);
+ 	void runLoop();
+ 
+ 	struct SocketEntry {
+ 		Params params;
+ 		optional<clock::time_point> until;
++		uint64_t generation;
+ 	};
+ 
+ 	using SocketMap = std::unordered_map<socket_t, SocketEntry>;
+@@ -69,8 +73,10 @@ private:
+ 	unique_ptr<PollInterrupter> mInterrupter;
+ 
+ 	std::recursive_mutex mMutex;
++	std::mutex mPollMutex;
++	uint64_t mGeneration = 0;
+ 	std::thread mThread;
+-	bool mStopped;
++	std::atomic<bool> mStopped;
+ };
+ 
+ std::ostream &operator<<(std::ostream &out, PollService::Direction direction);
+diff --git a/src/impl/tcpserver.cpp b/src/impl/tcpserver.cpp
+index ad7a9fa..be4a599 100644
+--- a/src/impl/tcpserver.cpp
++++ b/src/impl/tcpserver.cpp
+@@ -40,8 +40,10 @@ shared_ptr<TcpTransport> TcpServer::accept() {
+ 		pfd[1].fd = mSock;
+ 		pfd[1].events = POLLIN;
+ 
++		std::unique_lock pollLock(mPollMutex);
+ 		lock.unlock();
+ 		int ret = ::poll(pfd, 2, -1);
++		pollLock.unlock();
+ 		lock.lock();
+ 
+ 		if (mSock == INVALID_SOCKET)
+@@ -87,9 +89,10 @@ void TcpServer::close() {
+ 	std::unique_lock lock(mSockMutex);
+ 	if (mSock != INVALID_SOCKET) {
+ 		PLOG_DEBUG << "Closing TCP server socket";
++		mInterrupter.interrupt();
++		std::lock_guard pollLock(mPollMutex);
+ 		::closesocket(mSock);
+ 		mSock = INVALID_SOCKET;
+-		mInterrupter.interrupt();
+ 	}
+ }
+ 
+diff --git a/src/impl/tcpserver.hpp b/src/impl/tcpserver.hpp
+index e165575..ca4f58c 100644
+--- a/src/impl/tcpserver.hpp
++++ b/src/impl/tcpserver.hpp
+@@ -38,6 +38,7 @@ private:
+ 	uint16_t mPort;
+ 	socket_t mSock = INVALID_SOCKET;
+ 	std::mutex mSockMutex;
++	std::mutex mPollMutex;
+ 	PollInterrupter mInterrupter;
+ };
+ 

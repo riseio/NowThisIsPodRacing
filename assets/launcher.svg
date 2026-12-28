@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="960" height="540" viewBox="0 0 960 540">
+ <defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#111f2d"/><stop offset="1" stop-color="#344b56"/></linearGradient></defs>
+ <rect width="960" height="540" fill="url(#sky)"/>
+ <path d="M0 414L132 324L203 365L333 266L424 382L582 300L710 388L818 319L960 405V540H0Z" fill="#20343d"/>
+ <path d="M0 479L138 423L260 466L398 392L520 461L650 406L799 468L960 419V540H0Z" fill="#142833"/>
+ <path d="M0 505H960M0 528H960" stroke="#63818b" stroke-opacity=".2" stroke-width="2"/>
+ <image xlink:href="app-icon.svg" x="340" y="45" width="280" height="280"/>
+ <text x="480" y="382" text-anchor="middle" fill="#f2dfba" font-size="51" font-family="sans-serif" font-weight="bold" letter-spacing="3">NOW THIS IS</text>
+ <text x="480" y="443" text-anchor="middle" fill="#f4a75c" font-size="59" font-family="sans-serif" font-weight="bold" letter-spacing="4">POD RACING</text>
+ <text x="480" y="488" text-anchor="middle" fill="#a4b8c0" font-size="17" font-family="sans-serif" letter-spacing="5">N64 STATIC RECOMPILATION</text>
+</svg>
