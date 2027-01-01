@@ -1,8 +1,19 @@
 diff --git a/recompinput/include/recompinput/input_state.h b/recompinput/include/recompinput/input_state.h
-index 1961e29..92ef98c 100644
+index 1961e29..a242046 100644
 --- a/recompinput/include/recompinput/input_state.h
 +++ b/recompinput/include/recompinput/input_state.h
-@@ -41,7 +41,7 @@ namespace recompinput {
+@@ -20,8 +20,9 @@ namespace recompinput {
+         std::array<float, 2> rotation_delta{};
+         std::array<float, 2> pending_rotation_delta{};
+         bool rumble_failed;
++        uint32_t host_buttons;
+ 
+-        ControllerState() : controller{}, latest_accelerometer{}, motion{}, prev_gyro_timestamp{}, rotation_delta{}, pending_rotation_delta{}, rumble_failed{} {
++        ControllerState() : controller{}, latest_accelerometer{}, motion{}, prev_gyro_timestamp{}, rotation_delta{}, pending_rotation_delta{}, rumble_failed{}, host_buttons{} {
+             motion.Reset();
+             motion.SetCalibrationMode(GamepadMotionHelpers::CalibrationMode::Stillness | GamepadMotionHelpers::CalibrationMode::SensorFusion);
+         };
+@@ -41,11 +42,12 @@ namespace recompinput {
      void apply_joystick_deadzone(float x_in, float y_in, float* x_out, float* y_out);
      void set_right_analog_suppressed(bool suppressed);
      bool game_input_disabled();
@@ -11,6 +22,11 @@ index 1961e29..92ef98c 100644
      ControllerState &get_controller_state(SDL_JoystickID joystick_id);
      SDL_GameController *get_controller_from_joystick_id(SDL_JoystickID joystick_id);
      void add_controller_state(SDL_JoystickID joystick_id, SDL_GameController* controller);
+     void remove_controller_state(SDL_JoystickID joystick_id);
++    void set_host_button(SDL_JoystickID joystick_id, SDL_GameControllerButton button, bool pressed);
+     void add_rotation_deltas(SDL_JoystickID joystick_id, float rot_x, float rot_y);
+     void add_mouse_deltas(float delta_x, float delta_y);
+     void add_mouse_wheel_delta(int32_t delta);
 diff --git a/recompinput/include/recompinput/input_types.h b/recompinput/include/recompinput/input_types.h
 index f5ed6c0..c25d2d9 100644
 --- a/recompinput/include/recompinput/input_types.h
@@ -35,6 +51,22 @@ index f5ed6c0..c25d2d9 100644
  
      #define DEFINE_INPUT(name, value, readable) name,
      // - Enum containing every recomp input.
+diff --git a/recompinput/include/recompinput/players.h b/recompinput/include/recompinput/players.h
+index 6c59b61..019eaa2 100644
+--- a/recompinput/include/recompinput/players.h
++++ b/recompinput/include/recompinput/players.h
+@@ -7,9 +7,9 @@ namespace recompinput {
+     struct Player {
+         SDL_GameController* controller = nullptr;
+         bool keyboard_enabled = false;
+-        std::chrono::high_resolution_clock::duration last_button_press_timestamp = std::chrono::high_resolution_clock::duration::zero();
++        std::chrono::steady_clock::duration last_button_press_timestamp = std::chrono::steady_clock::duration::zero();
+ 
+-        Player() : controller(nullptr), keyboard_enabled(false), last_button_press_timestamp(std::chrono::high_resolution_clock::duration::zero()) {};
++        Player() : controller(nullptr), keyboard_enabled(false), last_button_press_timestamp(std::chrono::steady_clock::duration::zero()) {};
+ 
+         void button_pressed();
+     };
 diff --git a/recompinput/include/recompinput/profiles.h b/recompinput/include/recompinput/profiles.h
 index 45bedd1..8d3517e 100644
 --- a/recompinput/include/recompinput/profiles.h
@@ -82,10 +114,39 @@ index c76a1dc..f083785 100644
          recompui::process_game_started();
      }
 diff --git a/recompinput/src/input_state.cpp b/recompinput/src/input_state.cpp
-index 03ed871..158c4a2 100644
+index 03ed871..990e6e1 100644
 --- a/recompinput/src/input_state.cpp
 +++ b/recompinput/src/input_state.cpp
-@@ -368,9 +368,9 @@ bool recompinput::game_input_disabled() {
+@@ -134,6 +134,12 @@ void recompinput::update_rumble() {
+     }
+ }
+ 
++static bool controller_button(SDL_GameController* controller, SDL_GameControllerButton button) {
++    if (SDL_GameControllerGetButton(controller, button)) return true;
++    const auto state = InputState.controller_states.find(SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(controller)));
++    return state != InputState.controller_states.end() && ((state->second.host_buttons >> button) & 1);
++}
++
+ bool controller_button_state(int controller_num, int32_t input_id) {
+     if (input_id >= 0 && input_id < SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_MAX) {
+         SDL_GameControllerButton button = (SDL_GameControllerButton)input_id;
+@@ -142,13 +148,13 @@ bool controller_button_state(int controller_num, int32_t input_id) {
+             std::lock_guard lock{ InputState.controllers_mutex };
+             if (recompinput::players::is_single_player_mode()) {
+                 for (const auto &controller : InputState.detected_controllers) {
+-                    ret |= SDL_GameControllerGetButton(controller, button);
++                    ret |= controller_button(controller, button);
+                 }
+             }
+             else {
+                 auto &player = recompinput::players::get_player(controller_num);
+                 if (player.controller != nullptr) {
+-                    ret |= SDL_GameControllerGetButton(player.controller, button);
++                    ret |= controller_button(player.controller, button);
+                 }
+             }
+         }
+@@ -368,9 +374,9 @@ bool recompinput::game_input_disabled() {
  }
  
  // Disable all input if an input is being polled or currently binding.
@@ -97,6 +158,21 @@ index 03ed871..158c4a2 100644
          recompinput::binding::is_binding();
  }
  
+@@ -399,6 +405,14 @@ void recompinput::remove_controller_state(SDL_JoystickID joystick_id) {
+     InputState.controller_states.erase(joystick_id);
+ }
+ 
++void recompinput::set_host_button(SDL_JoystickID joystick_id, SDL_GameControllerButton button, bool pressed) {
++    std::lock_guard lock{ InputState.controllers_mutex };
++    const auto state = InputState.controller_states.find(joystick_id);
++    if (state == InputState.controller_states.end()) return;
++    if (pressed) state->second.host_buttons |= 1U << button;
++    else state->second.host_buttons &= ~(1U << button);
++}
++
+ void recompinput::add_rotation_deltas(SDL_JoystickID joystick_id, float rot_x, float rot_y) {
+     std::lock_guard lock{ InputState.pending_input_mutex };
+     ControllerState &state = InputState.controller_states[joystick_id];
 diff --git a/recompinput/src/input_types.cpp b/recompinput/src/input_types.cpp
 index c6786e6..612b6a4 100644
 --- a/recompinput/src/input_types.cpp
@@ -202,22 +278,56 @@ index 38b84f5..860424f 100644
          void create_mods_tab(const std::string &name = config::mods::tab_name);
  
 diff --git a/recompui/include/recompui/renderer.h b/recompui/include/recompui/renderer.h
-index 33f79ab..454577d 100644
+index 33f79ab..22bc4b9 100644
 --- a/recompui/include/recompui/renderer.h
 +++ b/recompui/include/recompui/renderer.h
-@@ -39,6 +39,7 @@ namespace recompui {
+@@ -1,5 +1,8 @@
+ #pragma once
+ 
++#include <deque>
++#include <memory>
++#include <string>
+ #include <unordered_set>
+ #include <filesystem>
+ 
+@@ -14,6 +17,8 @@ namespace RT64 {
+ 
+ namespace recompui {
+     namespace renderer {
++        class TexturePackLoader;
++
+         inline const std::string special_option_texture_pack_enabled = "_recomp_texture_pack_enabled";
+ 
+         class RT64Context final : public ultramodern::renderer::RendererContext {
+@@ -27,6 +32,7 @@ namespace recompui {
+ 
+             void enable_instant_present() override;
+             void send_dl(const OSTask *task) override;
++            bool finish_dl(bool wait) override;
+             void send_dummy_workload(uint32_t fb_address) override;
+             void update_screen() override;
+             void shutdown() override;
+@@ -38,8 +44,13 @@ namespace recompui {
+             std::unordered_set<std::string> enabled_texture_packs;
              std::unordered_set<std::string> secondary_disabled_texture_packs;
              uint32_t last_refresh_rate = 0;
++            std::unique_ptr<TexturePackLoader> texture_pack_loader;
++            bool game_list_received = false;
++
++            std::deque<uint64_t> unfinished_dls;
  
+-            void check_texture_pack_actions();
 +            void check_raster_lighting_preparation();
-             void check_texture_pack_actions();
++            void check_texture_pack_actions(bool wait_for_packs);
              void check_refresh_rate_changes();
          };
-@@ -49,6 +50,7 @@ namespace recompui {
+ 
+@@ -49,6 +60,8 @@ namespace recompui {
          bool RT64SamplePositionsSupported();
          bool RT64HighPrecisionFBEnabled();
  
 +        bool request_raster_lighting(bool enabled);
++        void prepare_texture_packs(const std::string& mod_game_id);
          void trigger_texture_pack_update();
          void enable_texture_pack(const recomp::mods::ModContext& context, const recomp::mods::ModHandle& mod);
          void disable_texture_pack(const recomp::mods::ModHandle& mod);
@@ -257,9 +367,18 @@ index 5dd9b59..6459696 100644
      REGISTER_FUNC(recompui_create_element);
      REGISTER_FUNC(recompui_destroy_element);
 diff --git a/recompui/src/base/ui_state.cpp b/recompui/src/base/ui_state.cpp
-index 277a421..9773587 100644
+index 277a421..742ce1b 100644
 --- a/recompui/src/base/ui_state.cpp
 +++ b/recompui/src/base/ui_state.cpp
+@@ -672,7 +672,7 @@ void draw_hook(plume::RenderCommandList* command_list, plume::RenderFramebuffer*
+ 
+     bool config_was_open = recompui::is_context_shown(recompui::config::get_config_context_id());
+ 
+-    using clock = std::chrono::system_clock;
++    using clock = std::chrono::steady_clock;
+ 
+     // TODO move these into a more appropriate place.
+     constexpr clock::duration start_repeat_delay = std::chrono::milliseconds{500};
 @@ -680,9 +680,9 @@ void draw_hook(plume::RenderCommandList* command_list, plume::RenderFramebuffer*
      static clock::time_point next_repeat_time = {};
      static int latest_controller_key_pressed = SDLK_UNKNOWN;
@@ -294,7 +413,7 @@ index 277a421..9773587 100644
  
              switch (cur_event.type) {
 diff --git a/recompui/src/composites/ui_mod_menu.cpp b/recompui/src/composites/ui_mod_menu.cpp
-index 02455fd..961f680 100644
+index 02455fd..e50f1ff 100644
 --- a/recompui/src/composites/ui_mod_menu.cpp
 +++ b/recompui/src/composites/ui_mod_menu.cpp
 @@ -44,7 +44,7 @@ constexpr float modEntryPadding = 4.0f;
@@ -352,6 +471,15 @@ index 02455fd..961f680 100644
          set_focused(std::get<EventFocus>(e.variant).active);
          break;
      case EventType::Hover:
+@@ -218,7 +226,7 @@ void ModEntrySpacer::check_height_distance() {
+ void ModEntrySpacer::process_event(const Event &e) {
+     switch (e.type) {
+     case EventType::Update: {
+-        std::chrono::high_resolution_clock::duration now = ultramodern::time_since_start();
++        std::chrono::steady_clock::duration now = ultramodern::time_since_start();
+         float delta_time = std::max(std::chrono::duration<float>(now - last_time).count(), 0.0f);
+         constexpr float dp_speed = 1000.0f;
+         last_time = now;
 @@ -350,8 +358,6 @@ void ModMenu::mod_selected(uint32_t mod_index) {
  }
  
@@ -400,7 +528,7 @@ index 02455fd..961f680 100644
      mod_entry_floating_view->set_position(Position::Absolute);
      mod_entry_floating_view->set_selected(true);
 diff --git a/recompui/src/composites/ui_mod_menu.h b/recompui/src/composites/ui_mod_menu.h
-index 294c371..569d431 100644
+index 294c371..01e5e24 100644
 --- a/recompui/src/composites/ui_mod_menu.h
 +++ b/recompui/src/composites/ui_mod_menu.h
 @@ -12,7 +12,7 @@ class ModMenu;
@@ -420,6 +548,15 @@ index 294c371..569d431 100644
  };
  
  class ModEntryButton : public Element {
+@@ -59,7 +60,7 @@ private:
+     float height = 0.0f;
+     float target_height = 0.0f;
+     bool active = false;
+-    std::chrono::high_resolution_clock::duration last_time;
++    std::chrono::steady_clock::duration last_time;
+ 
+     void check_height_distance();
+ protected:
 @@ -113,6 +114,7 @@ private:
      ModEntryView *mod_entry_floating_view = nullptr;
      float mod_drag_start_coordinates[2] = {};
@@ -1327,6 +1464,19 @@ index 4fdf81f..8480a96 100644
              );
              {
                  config.add_option_hidden_dependency(
+diff --git a/recompui/src/elements/ui_binding_button.cpp b/recompui/src/elements/ui_binding_button.cpp
+index caa1020..eb07cb3 100644
+--- a/recompui/src/elements/ui_binding_button.cpp
++++ b/recompui/src/elements/ui_binding_button.cpp
+@@ -193,7 +193,7 @@ namespace recompui {
+             {
+                 if (is_binding) {
+                     queue_update();
+-                    std::chrono::high_resolution_clock::duration since_start = ultramodern::time_since_start();
++                    std::chrono::steady_clock::duration since_start = ultramodern::time_since_start();
+                     auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(since_start).count();
+                     const float loop_length_seconds = 1.5f;
+                     float t = static_cast<float>(millis) / (loop_length_seconds * 1000.0f);
 diff --git a/recompui/src/elements/ui_config_page.cpp b/recompui/src/elements/ui_config_page.cpp
 index b839753..1f2aa36 100644
 --- a/recompui/src/elements/ui_config_page.cpp
@@ -1453,17 +1603,48 @@ index 2c5dc52..a8ed325 100644
      set_justify_content(JustifyContent::FlexStart);
      set_align_items(AlignItems::Stretch);
      set_gap(0.0f);
+diff --git a/recompui/src/elements/ui_toggle.cpp b/recompui/src/elements/ui_toggle.cpp
+index da7039a..e09999f 100644
+--- a/recompui/src/elements/ui_toggle.cpp
++++ b/recompui/src/elements/ui_toggle.cpp
+@@ -224,7 +224,7 @@ namespace recompui {
+             break;
+         }
+         case EventType::Update: {
+-            std::chrono::high_resolution_clock::duration now = ultramodern::time_since_start();
++            std::chrono::steady_clock::duration now = ultramodern::time_since_start();
+             float delta_time = std::max(std::chrono::duration<float>(now - last_time).count(), 0.0f);
+             last_time = now;
+             bool should_queue_update = false;
+diff --git a/recompui/src/elements/ui_toggle.h b/recompui/src/elements/ui_toggle.h
+index 507bffb..61481ad 100644
+--- a/recompui/src/elements/ui_toggle.h
++++ b/recompui/src/elements/ui_toggle.h
+@@ -31,7 +31,7 @@ namespace recompui {
+         Element *inner_border;
+         Element *focus_border;
+         float floater_left = 0.0f;
+-        std::chrono::high_resolution_clock::duration last_time;
++        std::chrono::steady_clock::duration last_time;
+         std::list<std::function<void(bool)>> checked_callbacks;
+ 
+         struct {
 diff --git a/recompui/src/renderer/rt64_render_context.cpp b/recompui/src/renderer/rt64_render_context.cpp
-index a7954c7..e5114ad 100644
+index a7954c7..bc87aea 100644
 --- a/recompui/src/renderer/rt64_render_context.cpp
 +++ b/recompui/src/renderer/rt64_render_context.cpp
-@@ -1,14 +1,17 @@
+@@ -1,14 +1,22 @@
  #include <memory>
 +#include <atomic>
++#include <condition_variable>
  #include <cstring>
++#include <mutex>
++#include <optional>
++#include <thread>
  #include <variant>
  #include <algorithm>
  
++#include "common/rt64_thread.h"
  #include "hle/rt64_application.h"
 +#include "render/rt64_raster_shader_cache.h"
  #include "rt64_render_hooks.h"
@@ -1475,10 +1656,12 @@ index a7954c7..e5114ad 100644
  
  #include "renderer.h"
  #include "recompui/recompui.h"
-@@ -21,6 +24,10 @@ static RT64::UserConfiguration::Antialiasing device_max_msaa = RT64::UserConfigu
+@@ -21,6 +29,12 @@ static RT64::UserConfiguration::Antialiasing device_max_msaa = RT64::UserConfigu
  static bool sample_positions_supported = false;
  static bool high_precision_fb_enabled = false;
  
++static std::string prepared_mod_game_id;
++
 +static std::atomic<bool> raster_lighting_requested{false};
 +static std::atomic<bool> raster_lighting_enabled{false};
 +static std::atomic<bool> raster_lighting_ready{false};
@@ -1486,7 +1669,176 @@ index a7954c7..e5114ad 100644
  static uint8_t DMEM[0x1000];
  static uint8_t IMEM[0x1000];
  
-@@ -140,6 +147,18 @@ RT64::EnhancementConfiguration::Presentation::Mode to_rt64(ultramodern::renderer
+@@ -47,6 +61,168 @@ using TexturePackAction = std::variant<TexturePackEnableAction, TexturePackDisab
+ 
+ static moodycamel::ConcurrentQueue<TexturePackAction> texture_pack_action_queue;
+ 
++class renderer::TexturePackLoader {
++public:
++    TexturePackLoader() {
++        thread = std::thread(&TexturePackLoader::loop, this);
++    }
++
++    ~TexturePackLoader() {
++        {
++            std::lock_guard lock(mutex);
++            running = false;
++        }
++        changed.notify_all();
++        thread.join();
++    }
++
++    void prepare(const std::string &mod_game_id) {
++        {
++            std::lock_guard lock(mutex);
++            if (request.has_value() || (requested > 0)) return;
++            request = Request{0, mod_game_id, {}};
++        }
++        changed.notify_all();
++    }
++
++    void set_texture_cache(RT64::TextureCache *new_texture_cache) {
++        {
++            std::lock_guard lock(mutex);
++            texture_cache = new_texture_cache;
++        }
++        changed.notify_all();
++    }
++
++    void load(std::vector<std::string> mod_ids) {
++        {
++            std::lock_guard lock(mutex);
++            request = Request{++requested, {}, std::move(mod_ids)};
++            finished.reset();
++        }
++        changed.notify_all();
++    }
++
++    void cancel() {
++        std::lock_guard lock(mutex);
++        ++requested;
++        request.reset();
++        finished.reset();
++        taken = requested;
++    }
++
++    bool take(bool wait, std::unique_ptr<RT64::ReplacementPreparation> &packs) {
++        std::unique_lock lock(mutex);
++        if (taken == requested) return false;
++        if (wait) changed.wait(lock, [this] { return finished.has_value(); });
++        if (!finished.has_value()) return false;
++        packs = std::move(*finished);
++        finished.reset();
++        taken = requested;
++        return true;
++    }
++
++private:
++    struct Request {
++        uint64_t id;
++        std::string mod_game_id;
++        std::vector<std::string> mod_ids;
++    };
++
++    RT64::TextureCache *texture_cache = nullptr;
++    std::mutex mutex;
++    std::condition_variable changed;
++    std::optional<Request> request;
++    std::optional<std::unique_ptr<RT64::ReplacementPreparation>> finished;
++    uint64_t requested = 0;
++    uint64_t taken = 0;
++    bool running = true;
++    std::thread thread;
++
++    static std::vector<RT64::ReplacementDirectory> directories_of(std::vector<std::string> mod_ids) {
++        std::sort(mod_ids.begin(), mod_ids.end(),
++            [](const std::string& lhs, const std::string& rhs) {
++                return recomp::mods::get_mod_order_index(lhs) > recomp::mods::get_mod_order_index(rhs);
++            }
++        );
++
++        std::vector<RT64::ReplacementDirectory> directories;
++        directories.reserve(mod_ids.size());
++        for (const std::string &mod_id : mod_ids) {
++            directories.emplace_back(recomp::mods::get_mod_filename(mod_id));
++        }
++        return directories;
++    }
++
++    static std::vector<RT64::ReplacementDirectory> enabled_directories(const std::string &mod_game_id) {
++        std::vector<std::string> mod_ids;
++        for (const recomp::mods::ModDetails &mod : recomp::mods::get_all_mod_details(mod_game_id)) {
++            if (!mod.custom_gamemode && (recomp::mods::is_mod_enabled(mod.mod_id) || recomp::mods::is_mod_auto_enabled(mod.mod_id))) {
++                mod_ids.emplace_back(mod.mod_id);
++            }
++        }
++
++        std::vector<RT64::ReplacementDirectory> directories = directories_of(std::move(mod_ids));
++        std::erase_if(directories, [](const RT64::ReplacementDirectory &directory) {
++            return !RT64::TextureCache::hasReplacementDatabase(directory);
++        });
++        return directories;
++    }
++
++    RT64::TextureCache *wait_for_texture_cache() {
++        std::unique_lock lock(mutex);
++        changed.wait(lock, [this] { return !running || (texture_cache != nullptr); });
++        return running ? texture_cache : nullptr;
++    }
++
++    void loop() {
++        RT64::Thread::setCurrentThreadName("Texture Packs");
++
++        std::unique_ptr<RT64::ReplacementPreparation> prepared;
++        while (true) {
++            Request current;
++            {
++                std::unique_lock lock(mutex);
++                changed.wait(lock, [this] { return !running || request.has_value(); });
++                if (!running) return;
++                current = std::move(*request);
++                request.reset();
++            }
++
++            std::unique_ptr<RT64::ReplacementPreparation> packs;
++            try {
++                const std::vector<RT64::ReplacementDirectory> directories = (current.id > 0) ? directories_of(std::move(current.mod_ids)) : enabled_directories(current.mod_game_id);
++                const bool reused = (prepared != nullptr) && (prepared->replacementDirectories == directories);
++                if (reused) {
++                    packs = std::move(prepared);
++                }
++                else if (!directories.empty()) {
++                    prepared.reset();
++                    packs = RT64::TextureCache::readReplacementDirectories(directories);
++                    if (packs != nullptr) {
++                        RT64::TextureCache *cache = wait_for_texture_cache();
++                        if (cache == nullptr) return;
++                        cache->uploadReplacementDirectories(*packs);
++                    }
++                }
++
++            }
++            catch (const std::exception &e) {
++            }
++
++            if (current.id == 0) {
++                prepared = std::move(packs);
++                continue;
++            }
++
++            {
++                std::lock_guard lock(mutex);
++                if (current.id == requested) finished = std::move(packs);
++            }
++            changed.notify_all();
++        }
++    }
++};
++
+ unsigned int MI_INTR_REG = 0;
+ 
+ unsigned int DPC_START_REG = 0;
+@@ -140,6 +316,18 @@ RT64::EnhancementConfiguration::Presentation::Mode to_rt64(ultramodern::renderer
  
  void set_application_user_config(RT64::Application* application, const ultramodern::renderer::GraphicsConfig& config) {
      switch (config.res_option) {
@@ -1505,17 +1857,22 @@ index a7954c7..e5114ad 100644
          default:
          case ultramodern::renderer::Resolution::Auto:
              application->userConfig.resolution = RT64::UserConfiguration::Resolution::WindowIntegerScale;
-@@ -218,6 +237,9 @@ ultramodern::renderer::GraphicsApi map_graphics_api(RT64::UserConfiguration::Gra
+@@ -218,6 +406,14 @@ ultramodern::renderer::GraphicsApi map_graphics_api(RT64::UserConfiguration::Gra
  }
  
  renderer::RT64Context::RT64Context(uint8_t* rdram, ultramodern::renderer::WindowHandle window_handle, ultramodern::renderer::PresentationMode presentation_mode, bool debug) {
++    texture_pack_loader = std::make_unique<TexturePackLoader>();
++    if (!prepared_mod_game_id.empty()) {
++        texture_pack_loader->prepare(prepared_mod_game_id);
++    }
++
 +    raster_lighting_requested.store(false, std::memory_order_relaxed);
 +    raster_lighting_enabled.store(false, std::memory_order_relaxed);
 +    raster_lighting_ready.store(false, std::memory_order_release);
      static unsigned char dummy_rom_header[0x40];
      recompui::set_render_hooks();
  
-@@ -269,6 +291,8 @@ renderer::RT64Context::RT64Context(uint8_t* rdram, ultramodern::renderer::Window
+@@ -269,6 +465,8 @@ renderer::RT64Context::RT64Context(uint8_t* rdram, ultramodern::renderer::Window
      // Set up the RT64 application configuration fields.
      RT64::ApplicationConfiguration appConfig;
      appConfig.useConfigurationFile = false;
@@ -1524,28 +1881,63 @@ index a7954c7..e5114ad 100644
  
      // Create the RT64 application.
      app = std::make_unique<RT64::Application>(appCore, appConfig);
-@@ -313,8 +337,6 @@ renderer::RT64Context::RT64Context(uint8_t* rdram, ultramodern::renderer::Window
+@@ -313,8 +511,9 @@ renderer::RT64Context::RT64Context(uint8_t* rdram, ultramodern::renderer::Window
          return;
      }
  
 -    // Set the application's fullscreen state.
 -    app->setFullScreen(cur_config.wm_option == ultramodern::renderer::WindowMode::Fullscreen);
++    app->state->readbackFinishedCallback = ultramodern::renderer::on_dl_rendered;
++    app->state->displayListReadCallback = ultramodern::renderer::on_dl_read;
++
  
      // Check if the selected device actually supports MSAA sample positions and MSAA for for the formats that will be used
      // and downgrade the configuration accordingly.
-@@ -338,6 +360,7 @@ renderer::RT64Context::RT64Context(uint8_t* rdram, ultramodern::renderer::Window
+@@ -333,15 +532,33 @@ renderer::RT64Context::RT64Context(uint8_t* rdram, ultramodern::renderer::Window
+     recompui::config::graphics::update_msaa_supported(sample_positions_supported);
+ 
+     high_precision_fb_enabled = app->shaderLibrary->usesHDR;
++
++    texture_pack_loader->set_texture_cache(app->textureCache.get());
+ }
+ 
  renderer::RT64Context::~RT64Context() = default;
  
  void renderer::RT64Context::send_dl(const OSTask* task) {
+-    check_texture_pack_actions();
 +    check_raster_lighting_preparation();
-     check_texture_pack_actions();
++
++    check_texture_pack_actions(!game_list_received);
++    game_list_received = true;
      app->state->rsp->reset();
      app->interpreter->loadUCodeGBI(task->t.ucode & 0x3FFFFFF, task->t.ucode_data & 0x3FFFFFF, true);
-@@ -356,11 +379,20 @@ void renderer::RT64Context::send_dummy_workload(uint32_t fb_address) {
+     app->processDisplayLists(app->core.RDRAM, task->t.data_ptr & 0x3FFFFFF, 0, true);
++    unfinished_dls.push_back(app->state->readbacksSubmitted);
++}
++
++bool renderer::RT64Context::finish_dl(bool wait) {
++    if (!unfinished_dls.empty()) {
++        if (!app->state->finishReadbacks(unfinished_dls.front(), wait)) {
++            return false;
++        }
++
++        unfinished_dls.pop_front();
++    }
++
++    return true;
+ }
+ 
+ void renderer::RT64Context::send_dummy_workload(uint32_t fb_address) {
+@@ -353,14 +570,26 @@ void renderer::RT64Context::send_dummy_workload(uint32_t fb_address) {
+     app->state->rdp->fillRect(0, 0, 320 << 2, 240 << 2);
+     app->state->fullSync();
+     app->state->listProcessEnd();
++    app->state->finishReadbacks();
  }
  
  void renderer::RT64Context::update_screen() {
 +    check_raster_lighting_preparation();
++    check_texture_pack_actions(false);
      check_refresh_rate_changes();
      app->updateScreen();
 +    if (!raster_lighting_enabled.load(std::memory_order_acquire) &&
@@ -1559,10 +1951,11 @@ index a7954c7..e5114ad 100644
 +    raster_lighting_requested.store(false, std::memory_order_relaxed);
 +    raster_lighting_enabled.store(false, std::memory_order_relaxed);
 +    raster_lighting_ready.store(false, std::memory_order_release);
++    texture_pack_loader.reset();
      if (app != nullptr) {
          app->end();
      }
-@@ -371,10 +403,6 @@ bool renderer::RT64Context::update_config(const ultramodern::renderer::GraphicsC
+@@ -371,10 +600,6 @@ bool renderer::RT64Context::update_config(const ultramodern::renderer::GraphicsC
          return false;
      }
  
@@ -1573,7 +1966,7 @@ index a7954c7..e5114ad 100644
      set_application_user_config(app.get(), new_config);
  
      // When updating the user configuration, only discard framebuffers if an option was changed that affects the resolution.
-@@ -385,6 +413,7 @@ bool renderer::RT64Context::update_config(const ultramodern::renderer::GraphicsC
+@@ -385,6 +610,7 @@ bool renderer::RT64Context::update_config(const ultramodern::renderer::GraphicsC
      app->updateUserConfig(resolution_changed || aspect_ratio_changed || downsampling_changed || msaa_changed);
  
      if (msaa_changed) {
@@ -1581,7 +1974,7 @@ index a7954c7..e5114ad 100644
          app->updateMultisampling();
      }
      return true;
-@@ -413,12 +442,28 @@ float renderer::RT64Context::get_resolution_scale() const {
+@@ -413,13 +639,29 @@ float renderer::RT64Context::get_resolution_scale() const {
              }
          case RT64::UserConfiguration::Resolution::Manual:
              return float(app->userConfig.resolutionMultiplier);
@@ -1593,6 +1986,7 @@ index a7954c7..e5114ad 100644
      }
  }
  
+-void renderer::RT64Context::check_texture_pack_actions() {
 +bool renderer::request_raster_lighting(bool enabled) {
 +    if (!enabled) raster_lighting_ready.store(false, std::memory_order_release);
 +    raster_lighting_enabled.store(enabled, std::memory_order_release);
@@ -1607,6 +2001,63 @@ index a7954c7..e5114ad 100644
 +    raster_lighting_ready.store(app->rasterShaderCache->isRasterLightingReady(), std::memory_order_release);
 +}
 +
- void renderer::RT64Context::check_texture_pack_actions() {
++void renderer::RT64Context::check_texture_pack_actions(bool wait_for_packs) {
      bool packs_changed = false;
      TexturePackAction cur_action;
+     while (texture_pack_action_queue.try_dequeue(cur_action)) {
+@@ -448,30 +690,27 @@ void renderer::RT64Context::check_texture_pack_actions() {
+ 
+     // If any packs were disabled, unload all packs and load all the active ones.
+     if (packs_changed) {
+-        // Sort the enabled texture packs in reverse order so that earlier ones override later ones.
+-        std::vector<std::string> sorted_texture_packs{};
+-        sorted_texture_packs.reserve(enabled_texture_packs.size());
++        std::vector<std::string> active_texture_packs;
++        active_texture_packs.reserve(enabled_texture_packs.size());
+         for (const std::string& mod : enabled_texture_packs) {
+             if (!secondary_disabled_texture_packs.contains(mod)) {
+-                sorted_texture_packs.emplace_back(mod);
++                active_texture_packs.emplace_back(mod);
+             }
+         }
+ 
+-        std::sort(sorted_texture_packs.begin(), sorted_texture_packs.end(),
+-            [](const std::string& lhs, const std::string& rhs) {
+-                return recomp::mods::get_mod_order_index(lhs) > recomp::mods::get_mod_order_index(rhs);
+-            }
+-        );
+-
+-        // Build the path list from the sorted mod list.
+-        std::vector<RT64::ReplacementDirectory> replacement_directories;
+-        replacement_directories.reserve(enabled_texture_packs.size());
+-        for (const std::string &mod_id : sorted_texture_packs) {
+-            replacement_directories.emplace_back(RT64::ReplacementDirectory(recomp::mods::get_mod_filename(mod_id)));
++        if (!active_texture_packs.empty()) {
++            texture_pack_loader->load(std::move(active_texture_packs));
++        }
++        else {
++            texture_pack_loader->cancel();
++            app->textureCache->clearReplacementDirectories();
+         }
++    }
+ 
+-        if (!replacement_directories.empty()) {
+-            app->textureCache->loadReplacementDirectories(replacement_directories);
++    std::unique_ptr<RT64::ReplacementPreparation> packs;
++    if (texture_pack_loader->take(wait_for_packs, packs)) {
++        if (packs != nullptr) {
++            app->textureCache->commitReplacementDirectories(std::move(packs));
+         }
+         else {
+             app->textureCache->clearReplacementDirectories();
+@@ -506,6 +745,10 @@ bool renderer::RT64HighPrecisionFBEnabled() {
+     return high_precision_fb_enabled;
+ }
+ 
++void renderer::prepare_texture_packs(const std::string& mod_game_id) {
++    prepared_mod_game_id = mod_game_id;
++}
++
+ void renderer::trigger_texture_pack_update() {
+     texture_pack_action_queue.enqueue(TexturePackUpdateAction{});
+ }

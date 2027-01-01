@@ -52,11 +52,11 @@ int racer_net_read_input(RacerNetInput *out,const unsigned char *in,unsigned int
 int racer_net_valid_config(const RacerNetConfiguration *config) {
     if(!config || !config->epoch || !racer_race_type_supported(config->race_type) || config->entrants<2 || config->entrants>12 ||
        !config->rounds || config->rounds>32 || config->round>=config->rounds ||
-       !racer_race_settings_valid(&config->settings)) return 0;
+       !racer_race_settings_valid(&config->settings) || config->settings.start_minute>=1440) return 0;
     unsigned int slots=0;
     for(unsigned int i=0;i<config->rounds;++i) {
         const RacerSeasonCourse *c=&config->schedule[i];
-        if(c->source>=25 || c->laps<1 || c->laps>5 || c->mirror>1 || c->time_of_day>RACER_TRACK_TIME_REAL) return 0;
+        if(c->source>=25 || c->laps<1 || c->laps>5 || c->mirror>1 || c->time_of_day>RACER_TRACK_TIME_RANDOM) return 0;
     }
     for(unsigned int i=0;i<config->entrants;++i) {
         const RacerNetEntrant *e=&config->racer[i];

@@ -19,4 +19,5 @@ _Static_assert(sizeof(OSTimer) == 32, "MIPS timer ABI");
 void osCreateMesgQueue(OSMesgQueue *, OSMesg *, int);
 int osRecvMesg(OSMesgQueue *, OSMesg *, int);
 OSTime osGetTime(void);
+unsigned int osGetCount(void);
 int osSetTimer(OSTimer *, OSTime, OSTime, OSMesgQueue *, OSMesg);

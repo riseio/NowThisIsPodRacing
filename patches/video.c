@@ -16,6 +16,7 @@ void racer_update_replay_prizes(void);
 void racer_update_race_audio(void);
 void racer_update_lighting(void);
 void racer_update_pod_energy(void);
+void racer_finish_list(void);
 
 static OSTime next_frame;
 static OSTimer frame_timer;
@@ -47,6 +48,7 @@ static void pace_frame(void) {
 void racer_native_spatial_audio_update(void);
 
 RECOMP_PATCH void func_8000BC10(void) {
+    racer_finish_list();
     recomp_run_ui_callbacks();
     racer_update_online();
     racer_update_online_pause();

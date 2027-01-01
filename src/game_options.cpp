@@ -269,7 +269,13 @@ void initialize_game_options() {
     graphics.add_bool_option("remove_distance_fog", "Remove distance fog",
         "Clear distance fog in races.", false);
     graphics.add_bool_option("extended_draw_distance", "Extended draw distance",
-        "Draw the course up to four times as far away. Increases graphics workload.", false);
+        "Draw the course up to four times as far away. Increases graphics workload.", true);
+    graphics.add_bool_option("smooth_models", "Detailed models",
+        "Round pods, pilots and shop parts instead of drawing a few flat faces. From the next race on, every opponent also has a complete pod with its cockpit, cables, damage, smoke and flames.", true);
+    graphics.add_bool_option("surface_detail", "Surface detail",
+        "Relief and fine grain on rock, sand and walls, and the sky's reflection on the pods' paint. Used with Lighting.", true);
+    graphics.add_bool_option("glow", "Glow",
+        "A soft glow around engine flames, energy binders, lamps and sparks at night, in tunnels and in bad weather. Used with Lighting.", true);
     graphics.add_enum_option("ambient_occlusion", "Ambient occlusion",
         "Soft shadowing from the surrounding course in crevices, at wall bases and under overhangs. Used with Lighting.",
         {{0u, "Off"}, {1u, "Low"}, {2u, "Medium"}, {3u, "High"}}, 2u);
@@ -278,23 +284,28 @@ void initialize_game_options() {
         {{0u, "Off"}, {1u, "Low"}, {2u, "Medium"}, {3u, "High"}}, 1u);
     graphics.add_enum_option("motion_blur", "Motion blur",
         "Blur the scenery with camera motion during races. Low suits most players; High is a longer shutter.",
-        {{0u, "Off"}, {1u, "Low"}, {2u, "High"}}, 0u);
+        {{0u, "Off"}, {1u, "Low"}, {2u, "High"}}, 1u);
     graphics.add_enum_option("effects", "Effects",
         "Enhanced: shader-driven engine flames, energy binders, water and lava. Used with Lighting.",
         {{0u, "Original"}, {1u, "Enhanced"}}, 1u);
     graphics.add_enum_option("weather", "Weather",
-        "Dynamic follows each planet's climate: sandstorms on Tatooine and Mon Gazza, snow on Ando Prime, "
-        "rain and thunderstorms on Aquilaris, Baroonda, Malastare and Ord Ibanna, with clouds that build and clear during a race. "
+        "Random draws clear skies, rain, snow or a sandstorm for each race, on any course. "
+        "Planet climate keeps to each planet's own weather: sandstorms on Tatooine and Mon Gazza, snow on Ando Prime, "
+        "rain and thunderstorms on Aquilaris, Baroonda, Malastare and Ord Ibanna. "
         "Rain, Snow and Sandstorm hold that weather on every course. Off keeps fair-weather clouds only. "
         "Remove distance fog also clears rain and snow mist. Used with Lighting.",
-        {{0u, "Off"}, {1u, "Dynamic"}, {2u, "Rain"}, {3u, "Snow"}, {4u, "Sandstorm"}}, 1u);
+        {{0u, "Off"}, {1u, "Dynamic", "Random"}, {5u, "Climate", "Planet climate"}, {2u, "Rain"}, {3u, "Snow"}, {4u, "Sandstorm"}}, 1u);
     graphics.add_enum_option("depth_of_field", "Depth of field",
         "Soften distant scenery during races. The course ahead stays sharp; blur begins far down the track. Half is a subtler blur.",
-        {{0u, "Off"}, {2u, "Half"}, {1u, "On"}}, 0u);
+        {{0u, "Off"}, {2u, "Half"}, {1u, "On"}}, 2u);
+    graphics.add_bool_option("modern_visuals_initialized", "", "", false, true);
     for (auto [key, option] : std::array{
             std::pair{"modern_lighting", RACER_OPTION_MODERN_LIGHTING},
             std::pair{"remove_distance_fog", RACER_OPTION_REMOVE_FOG},
-            std::pair{"extended_draw_distance", RACER_OPTION_EXTENDED_DRAW_DISTANCE}}) {
+            std::pair{"extended_draw_distance", RACER_OPTION_EXTENDED_DRAW_DISTANCE},
+            std::pair{"smooth_models", RACER_OPTION_SMOOTH_MODELS},
+            std::pair{"surface_detail", RACER_OPTION_SURFACE_DETAIL},
+            std::pair{"glow", RACER_OPTION_GLOW}}) {
         graphics.add_option_change_callback(key, [option](auto current, auto, auto context) {
             if (context != recomp::config::OptionChangeContext::Temporary)
                 values[option].store(std::get<bool>(current), std::memory_order_relaxed);
@@ -339,8 +350,8 @@ void initialize_game_options() {
         "Higher values make opponents faster. Applies to Custom difficulty.",
         0.0,10.0,.01,2,false,1.2,true);
     config.add_enum_option("lighting_start_minute", "Race starting time",
-        "Choose the next race's time of day. The host chooses this in online races.",
-        {{0u,"Night"},{360u,"Dawn"},{540u,"Morning"},{720u,"Noon"},{1020u,"Evening"},{1080u,"Dusk"}},720u,true);
+        "Choose the next race's time of day. Random draws a new one for each race. The host chooses this in online races.",
+        {{1440u,"Random"},{0u,"Night"},{360u,"Dawn"},{540u,"Morning"},{720u,"Noon"},{1020u,"Evening"},{1080u,"Dusk"}},1440u,true);
     config.add_enum_option("lighting_day_seconds", "24-hour lighting cycle",
         "Choose the length of a full day. Paused keeps the selected time of day.",
         {{0u,"Paused"},{300u,"5 minutes"},{600u,"10 minutes"},{1200u,"20 minutes"},{3600u,"60 minutes"},{86400u,"Real time"}},600u,true);
@@ -351,6 +362,7 @@ void initialize_game_options() {
     config.add_bool_option("keyboard_lean_binding_initialized", "", "", false, true);
     config.add_bool_option("controller_layout_initialized", "", "", false, true);
     config.add_bool_option("gameplay_options_migrated", "", "", false, true);
+    config.add_bool_option("random_time_initialized", "", "", false, true);
     config.add_number_option("ai_spread","AI Spread",
         "Lower values keep opponents closer together. Applies to Custom difficulty.",
         0,200,1,0,false,5,true);
@@ -481,13 +493,42 @@ void update_game_options() {
         recompui::config::get_graphics_config().save_config();
     }
 }
+static void initialize_modern_visuals() {
+    auto &graphics=recompui::config::get_graphics_config();
+    if(!std::get<bool>(graphics.get_option_value("modern_visuals_initialized"))) {
+        auto change=[&](const char *key,recomp::config::ConfigValueVariant from,recomp::config::ConfigValueVariant to) {
+            if(graphics.get_option_value(key)!=from) return;
+            graphics.update_option_value(key,to);
+            graphics.apply_option_value(key);
+        };
+        change("modern_lighting",false,true);
+        change("extended_draw_distance",false,true);
+        change("effects",0u,1u);
+        change("motion_blur",0u,1u);
+        change("depth_of_field",0u,2u);
+        graphics.update_option_value("modern_visuals_initialized",true);
+        graphics.apply_option_value("modern_visuals_initialized");
+        graphics.save_config();
+    }
+    auto &general=recompui::config::get_general_config();
+    if(!std::get<bool>(general.get_option_value("random_time_initialized"))) {
+        if(std::get<uint32_t>(general.get_option_value("lighting_start_minute"))==720)
+            general.update_option_value("lighting_start_minute",uint32_t(1440));
+        general.update_option_value("random_time_initialized",true);
+        general.save_config();
+    }
+}
 void migrate_game_input_profiles() {
     using namespace recompinput;
+    initialize_modern_visuals();
     update_options();
     for(auto [key,option] : std::array{
             std::pair{"modern_lighting",RACER_OPTION_MODERN_LIGHTING},
             std::pair{"remove_distance_fog",RACER_OPTION_REMOVE_FOG},
-            std::pair{"extended_draw_distance",RACER_OPTION_EXTENDED_DRAW_DISTANCE}})
+            std::pair{"extended_draw_distance",RACER_OPTION_EXTENDED_DRAW_DISTANCE},
+            std::pair{"smooth_models",RACER_OPTION_SMOOTH_MODELS},
+            std::pair{"surface_detail",RACER_OPTION_SURFACE_DETAIL},
+            std::pair{"glow",RACER_OPTION_GLOW}})
         values[option].store(std::get<bool>(recompui::config::get_graphics_config().get_option_value(key)),std::memory_order_relaxed);
     for(auto [key,option] : std::array{
             std::pair{"ambient_occlusion",RACER_OPTION_AMBIENT_OCCLUSION},

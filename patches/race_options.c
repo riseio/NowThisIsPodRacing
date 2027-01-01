@@ -10,7 +10,7 @@ extern double racer_frame_delta_seconds;
 void racer_native_race_options(unsigned char *);
 void racer_prepare_tournament_options(void);
 static int cursor,editor,settings_cursor;
-static unsigned int track_time=RACER_TRACK_TIME_NOON;
+static unsigned int track_time=RACER_TRACK_TIME_RANDOM;
 static int track_time_changed;
 static unsigned int held;
 static float repeat;

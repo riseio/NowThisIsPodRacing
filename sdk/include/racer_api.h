@@ -1,7 +1,7 @@
 #pragma once
 #include "modding.h"
 
-#define RACER_API_VERSION 2u
+#define RACER_API_VERSION 3u
 #define RACER_CALLBACK(event) RECOMP_CALLBACK("*", event)
 #define RACER_HOOK(symbol) RECOMP_HOOK(#symbol)
 #define RACER_HOOK_RETURN(symbol) RECOMP_HOOK_RETURN(#symbol)
@@ -25,6 +25,55 @@ typedef struct {
     float air_brake,coasting_deceleration,boost_thrust,heat_rate,cooling_rate;
     float hover_height,repair_rate,collision_mass,damage_multiplier,pod_size;
 } RacerPilotSpecifications;
+
+#define RACER_MODEL_PICTURE_SIZE 64
+typedef struct {
+    const unsigned char *pixels;
+    const unsigned short *palette;
+} RacerModelPicture;
+typedef struct {
+    short x,y,z;
+    unsigned short flag;
+    short s,t;
+    signed char normal[3];
+    unsigned char alpha;
+} RacerModelVertex;
+typedef struct {
+    short picture;
+    unsigned short flags;
+    unsigned char colour[4];
+    unsigned short vertex_count,triangle_count;
+    const RacerModelVertex *vertices;
+    const unsigned short (*triangles)[3];
+} RacerModelMesh;
+#define RACER_MESH_BOTH_SIDES 1u
+typedef struct {
+    unsigned char model;
+    unsigned char part;
+    unsigned char levels;
+    unsigned char mesh_count;
+    const RacerModelMesh *meshes;
+} RacerModelPiece;
+#define RACER_CLOSEST_PART(n) (0x80+(n))
+typedef struct {
+    unsigned char model,part,reserved[2];
+    float position[3];
+} RacerModelJoint;
+typedef struct RacerPodModel {
+    const RacerModelPicture *pictures;
+    const RacerModelPiece *pieces;
+    const RacerModelJoint *joints;
+    unsigned short picture_count,piece_count,joint_count,reserved;
+} RacerPodModel;
+typedef struct {
+    float cockpit[3];
+    float engine[3];
+    float view[3];
+    float cable_cockpit[3];
+    float cable_engine[3];
+    float binder[3];
+    float exhaust[3];
+} RacerPodAttachments;
 
 typedef struct {
     float minimum[3],maximum[3],feather;
@@ -59,6 +108,8 @@ RACER_IMPORT int racer_register_pilot(unsigned int source,const char *first,cons
     const RacerPilotSpecifications *specifications) RACER_BODY((void)source,(void)first,(void)last,(void)specifications,-1)
 RACER_IMPORT int racer_register_pilot_key(const char *identity,unsigned int source,const char *first,const char *last,
     const RacerPilotSpecifications *specifications) RACER_BODY((void)identity,(void)source,(void)first,(void)last,(void)specifications,-1)
+RACER_IMPORT int racer_set_pilot_model(unsigned int pilot,const RacerPodModel *model,
+    const RacerPodAttachments *attachments) RACER_BODY((void)pilot,(void)model,(void)attachments,0)
 RACER_IMPORT int racer_get_catalog_pilot(unsigned int resident) RACER_BODY((void)resident,-1)
 RACER_IMPORT int racer_get_pilot_key(unsigned int pilot,unsigned int *key) RACER_BODY((void)pilot,(void)key,0)
 RACER_IMPORT int racer_find_pilot_key(const unsigned int *key) RACER_BODY((void)key,-1)

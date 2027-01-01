@@ -31,6 +31,7 @@ static RT64RasterGeometryVertex *vertices;
 static unsigned int *triangles;
 static RT64RasterGeometryTransform *transforms;
 static float (*affine)[12];
+static float (*route)[3];
 static unsigned int *hash_keys, *hash_values;
 static unsigned int vertex_count, triangle_count, transform_count, revision_counter;
 static int state = GEOMETRY_IDLE;
@@ -68,7 +69,14 @@ static int add_transform(const float matrix[12]) {
     return (int)transform_count++;
 }
 
+static float lowest;
+int racer_lighting_geometry_floor(float *height) {
+    *height = lowest;
+    return state == GEOMETRY_COMPLETE && !truncated;
+}
+
 void racer_lighting_geometry_reset(void) {
+    lowest = 1e30f;
     state = GEOMETRY_IDLE;
     batches_seen = lists_seen = skipped_loads = skipped_triangles = aborted_lists = 0;
     for (unsigned int i = 0; i < 256; ++i) opcode_counts[i] = 0;
@@ -101,9 +109,10 @@ static int allocate(void) {
     triangles = recomp_alloc(GEOMETRY_TRIANGLES * 3 * sizeof(unsigned int));
     transforms = recomp_alloc(GEOMETRY_TRANSFORMS * sizeof(RT64RasterGeometryTransform));
     affine = recomp_alloc(GEOMETRY_TRANSFORMS * sizeof(*affine));
+    route = recomp_alloc(RT64_RASTER_GEOMETRY_VIEWS * sizeof(*route));
     hash_keys = recomp_alloc(GEOMETRY_HASH * sizeof(unsigned int));
     hash_values = recomp_alloc(GEOMETRY_HASH * sizeof(unsigned int));
-    if (!vertices || !triangles || !transforms || !affine || !hash_keys || !hash_values)
+    if (!vertices || !triangles || !transforms || !affine || !route || !hash_keys || !hash_values)
         racer_fatal("Out of memory while preparing the course lighting geometry.");
     return 1;
 }
@@ -180,6 +189,11 @@ static int pod_root(const void *node) {
 
 static int vertex_index(unsigned int address, unsigned int transform) {
     if (!native_pointer((const void *)address, 16)) return -1;
+    const short *native = (const short *)address;
+    const float *m = affine[transform];
+    float x = native[0], y = native[1], z = native[2];
+    float height = m[11] + (m[2] * x + m[5] * y + m[8] * z);
+    if (height < lowest) lowest = height;
     unsigned int slot = ((address >> 4) * 2654435761u) & (GEOMETRY_HASH - 1);
     while (hash_keys[slot]) {
         if (hash_keys[slot] == address) {
@@ -190,9 +204,6 @@ static int vertex_index(unsigned int address, unsigned int transform) {
         slot = (slot + 1) & (GEOMETRY_HASH - 1);
     }
     if (vertex_count >= GEOMETRY_VERTICES) return -2;
-    const short *native = (const short *)address;
-    const float *m = affine[transform];
-    float x = native[0], y = native[1], z = native[2];
     RT64RasterGeometryVertex *v = &vertices[vertex_count];
     v->vertexAddress = address;
     v->transform = transform;
@@ -330,7 +341,8 @@ static void step_nodes(unsigned int *budget) {
             header.transformAddress = (unsigned int)transforms;
             header.transformCount = transform_count;
             header.occlusionQuality = occlusion_quality;
-            header.reserved[0] = header.reserved[1] = 0;
+            header.viewAddress = (unsigned int)route;
+            header.viewCount = racer_lighting_route(route, RT64_RASTER_GEOMETRY_VIEWS);
             state = triangle_count ? GEOMETRY_COMPLETE : GEOMETRY_FAILED;
             return;
         }

@@ -6,15 +6,22 @@ const char *racer_speed_class_name(unsigned int value) {
     return value<RACER_CLASS_COUNT?names[value]:"Super";
 }
 const char *racer_track_time_name(unsigned int value) {
-    static const char *const names[]={"Saved time","Night","Morning","Noon","Evening","Real time"};
-    return value<=RACER_TRACK_TIME_REAL?names[value]:"Noon";
+    static const char *const names[]={"Saved time","Night","Morning","Noon","Evening","Real time","Random"};
+    return value<=RACER_TRACK_TIME_RANDOM?names[value]:"Noon";
 }
 void racer_apply_track_time(RacerRaceSettings *settings,unsigned int time,unsigned int local_minute) {
-    if(!time || time>RACER_TRACK_TIME_REAL)return;
+    if(!time || time>RACER_TRACK_TIME_RANDOM)return;
     settings->start_minute=time==RACER_TRACK_TIME_REAL?local_minute%1440:
+        time==RACER_TRACK_TIME_RANDOM?RACER_START_MINUTE_RANDOM:
         time==RACER_TRACK_TIME_NIGHT?0:time==RACER_TRACK_TIME_MORNING?540:
         time==RACER_TRACK_TIME_EVENING?1020:720;
     settings->day_seconds=time==RACER_TRACK_TIME_REAL?86400:0;
+}
+
+unsigned int racer_random_start_minute(unsigned int seed) {
+    static const unsigned short periods[]={0,360,540,720,1020,1080};
+    seed^=seed>>16;seed*=0x7feb352du;seed^=seed>>15;seed*=0x846ca68bu;seed^=seed>>16;
+    return (periods[(seed>>8)%6]+1440u-30u+(seed>>20)%61u)%1440u;
 }
 
 const char *racer_difficulty_name(unsigned int mode) {
@@ -36,7 +43,7 @@ void racer_race_setting_value(const RacerRaceSettings *s,unsigned int field,char
         else racer_format(out,size,"%u%%",s->rank_speed_milli/10);
     } else if(field==4) racer_format(out,size,"%s",s->fill_ai?"On":"Off");
     else if(field==5) {
-        const char *name=s->start_minute==0?"Night":(s->start_minute==360 || s->start_minute==540)?"Morning":s->start_minute==720?"Noon":(s->start_minute==1020 || s->start_minute==1080)?"Evening":0;
+        const char *name=s->start_minute==0?"Night":(s->start_minute==360 || s->start_minute==540)?"Morning":s->start_minute==720?"Noon":s->start_minute==RACER_START_MINUTE_RANDOM?"Random":(s->start_minute==1020 || s->start_minute==1080)?"Evening":0;
         if(name) racer_format(out,size,"%s",name);
         else racer_format(out,size,"%02u:%02u",s->start_minute/60,s->start_minute%60);
     } else if(field==6) {
@@ -59,7 +66,10 @@ void racer_edit_race_setting(RacerRaceSettings *s,unsigned int field,int directi
         int value=s->rank_speed_milli==1001?0:(int)s->rank_speed_milli+direction*10;
         s->rank_speed_milli=value<0 || value>1000?1001:(unsigned int)value;
     } else if(field==4) s->fill_ai=!s->fill_ai;
-    else if(field==5) s->start_minute=(s->start_minute+(direction>0?360:1080))%1440;
+    else if(field==5) {
+        int next=s->start_minute==RACER_START_MINUTE_RANDOM?(direction>0?0:1080):(int)s->start_minute+(direction>0?360:-360);
+        s->start_minute=next<0 || next>=1440?RACER_START_MINUTE_RANDOM:(unsigned int)next;
+    }
     else if(field==6) {
         static const unsigned int lengths[]={0,300,600,1200,3600,86400};unsigned int i=0;
         while(i<5 && lengths[i]!=s->day_seconds) ++i;

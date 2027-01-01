@@ -3,7 +3,7 @@
 A native PC and Steam Deck port of the N64 version of **Star Wars Episode I: Racer**, with
 widescreen support, high refresh rates, online multiplayer and optional modern lighting and weather.
 
-**This is an early release for feedback, so expect to find some issues. Please report them and I'll get to them.**
+**This is an early release for feedback, so expect to find some issues. Please report them and I will get to them.**
 
 ## Download and play
 
@@ -12,6 +12,8 @@ You need your own **(USA), revision 0** N64 ROM. The downloads contain
 no ROM, derived code or extracted game assets.
 
 - **Windows:** put `NowThisIsPodRacing-Portable.exe` in its own folder and run it. There is nothing to install.
+  The Windows build is still [0.4.0](https://github.com/riseio/NowThisIsPodRacing/releases/tag/NowThisIsPodRacing_0.4.0),
+  without random weather and time, Detailed models, Surface detail and Glow.
 - **Linux / Steam Deck:** put the AppImage in its own folder, make it executable and run it.
   On a Steam Deck, add it to Steam as a non-Steam game and use the **Gamepad** layout.
 
@@ -24,29 +26,36 @@ when updating or moving it.
 
 ## Enhancements
 
-- Widescreen and ultrawide support, with the menus and HUD adjusted to fit.
+- Widescreen and ultrawide support, with menus and a HUD that fit.
 - Resolutions up to 8K and interpolated rendering for high refresh rate displays.
 - Modern lighting with moving suns, shadows and a full day and night cycle.
-- Rain, snow, sandstorms and thunderstorms that suit each planet.
+- Rain, snow, sandstorms and thunderstorms.
+- New weather and a new time of day for each race.
+- Rounder pods, pilots and shop parts, and a complete pod for every opponent.
 - Online races and championships for up to 12 players, plus local split-screen.
 - Every racer is available from the start.
 - A dedicated boost button, and optional twin-stick style control of each engine.
 - Sharper fonts, and button prompts that follow your own bindings.
-- Mod support for new racers, tracks and textures. Drop mods into `user/mods`.
+- Mod support for new racers, tracks and textures. Put mods in `user/mods`.
 
 ## Options
 
+Weather, Surface detail, Glow, Effects, Ambient occlusion and Volumetric effects need Lighting on.
+
 | Setting | Default | What it does |
 | --- | --- | --- |
-| Lighting | On | Lights the course and pods using the time of day. Off is the original N64 look. |
-| Weather | Dynamic | Weather to suit the planet, or hold rain, snow or a sandstorm on every course. Used with Lighting. |
-| Effects | Enhanced | Improved engine flames, energy binders, water and lava. Used with Lighting. |
-| Ambient occlusion | Medium | Soft shadowing under overhangs and along walls. Used with Lighting. |
-| Volumetric effects | Low | Sunlit haze, with light shafts on Medium and High. Used with Lighting. |
+| Lighting | On | Modern lighting with the time of day. Off is the original N64 look. |
+| Weather | Random | New for each race, the weather of each planet, or always rain, snow or a sandstorm. |
+| Detailed models | On | Rounder pods, pilots and shop parts, and complete opponents. |
+| Surface detail | On | Relief on rock, sand and walls, and reflections on pod paint. |
+| Glow | On | A soft glow around flames, energy binders and lamps. |
+| Effects | Enhanced | Improved engine flames, energy binders, water and lava. |
+| Ambient occlusion | Medium | Soft shadowing under overhangs and along walls. |
+| Volumetric effects | Low | Sunlit haze, with light shafts on Medium and High. |
 | Remove distance fog | Off | Clears the fog in races. |
-| Extended draw distance | Off | Draws the course up to four times further away. |
-| Motion blur / Depth of field | Off | Optional camera effects during races. |
-| Race starting time | Noon | Night, dawn, morning, noon, evening or dusk. |
+| Extended draw distance | On | Draws the course up to four times further away. |
+| Motion blur / Depth of field | Low / Half | Camera effects during races. |
+| Race starting time | Random | New for each race, or always night, dawn, morning, noon, evening or dusk. |
 | 24-hour lighting cycle | 10 minutes | How long a full day lasts, or pause it. |
 | Opponent difficulty | Balanced | Balanced, Original, Competitive, Expert or Custom. |
 | Competitive leaderboard | Off | Live positions and time gaps during a race. |
@@ -67,44 +76,26 @@ The host's router needs to allow the connection. The game sets this up automatic
 router supports it, and the lobby shows the address to share or what still needs doing.
 Everyone needs the same version and the same gameplay mods.
 
-## PC controls
+## Controls
 
-| Input | Action |
-| --- | --- |
-| A / D | Steer |
-| W / S | Pitch the nose down / up |
-| Space | Accelerate; confirm in menus |
-| Left Shift | Air brake; back in menus |
-| F | Boost |
-| Z | Slide |
-| R | Hold to repair; double tap to taunt |
-| Q / E or Left / Right arrow | Lean left / right |
-| Up arrow / Down arrow | Change camera / look behind |
-| U / O | Left / right engine thrust, in Twin engines mode |
-| ` (backtick) | Switch Lighting on or off |
-| Enter | Pause |
-| Escape | Settings |
-| F11 or Alt + Enter | Toggle fullscreen |
+| Action | Keyboard | Controller / Steam Deck |
+| --- | --- | --- |
+| Steer | A / D | Left stick |
+| Nose down / up | W / S | Left stick |
+| Accelerate, confirm | Space | A |
+| Air brake, back | Left Shift | X |
+| Boost | F | B |
+| Slide | Z | L2 |
+| Repair (hold), taunt (double tap) | R | R2 |
+| Lean left / right | Q / E | L1 / R1 |
+| Change camera / look behind | Up / Down arrow | Y / R3 |
+| Lighting on or off | ` (backtick) | View |
+| Pause | Enter | Menu |
+| Settings | Escape | R4 |
+| Fullscreen | F11 | |
 
-## Steam Deck and controller controls
-
-| Input | Action |
-| --- | --- |
-| Left stick | Steer and pitch |
-| A | Accelerate; confirm in menus |
-| X | Air brake; back in menus |
-| B | Boost |
-| L2 | Slide |
-| R2 | Hold to repair; double tap to taunt |
-| L1 / R1 | Lean left / right |
-| Y | Change camera |
-| R3 | Look behind |
-| Left stick or D-pad | Move through menus |
-| View | Switch Lighting on or off |
-| Menu | Pause |
-| R4 | Settings |
-
-Everything can be remapped under **Controls** in the settings.
+Everything can be remapped under **Controls** in the settings. Twin engines mode uses U / O, or
+controller buttons of your choice, for the thrust of each engine.
 
 ## Disclaimer
 

@@ -105,6 +105,14 @@ static void clock_update(void) {
     clock_initialized=1;counter_last=counter;
 }
 int racer_online_active(void) {return installed && racer_online_phase>=RACER_ONLINE_PREPARING && racer_online_phase<RACER_ONLINE_ERROR;}
+unsigned int racer_online_race_seed(void) {
+    if(!racer_online_active()) return 0;
+    const RacerNetConfiguration *config=&racer_online_configuration;
+    unsigned int seed=(config->epoch*31u+config->round)*1440u+config->settings.start_minute;
+    for(unsigned int i=0;i<config->entrants;++i)
+        seed=(seed^config->racer[i].key[0]^config->racer[i].key[1]*31u)*16777619u;
+    return seed|1u;
+}
 int racer_online_restarting(void) {return restarting && racer_online_active();}
 void racer_online_state_floor(unsigned int sequence) {
     if(racer_net_sequence_newer(sequence,state_sequence))state_sequence=sequence;
@@ -124,10 +132,12 @@ int racer_online_finish_remaining(const unsigned char *judge) {
     return now>=deadline?0:(int)((deadline-now+999)/1000);
 }
 unsigned int racer_online_racers(void) {return racer_online_active()?racer_online_configuration.entrants:0;}
+unsigned int racer_complete_pods;
 int racer_online_detail_offset=-1;
 unsigned int racer_online_detail_local_level;
 void racer_online_select_detail(void) {
     racer_online_detail_offset=-1;racer_online_detail_local_level=0;
+    racer_complete_pods=recomp_get_racer_option(RACER_OPTION_SMOOTH_MODELS) ? 0x100000u:0;
     if(!racer_online_active())return;
     for(unsigned int native=1;native<racer_online_configuration.entrants;++native)
         if(racer_online_configuration.human_mask&(1u<<native_slot[native])) {

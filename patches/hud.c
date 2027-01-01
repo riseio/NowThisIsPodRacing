@@ -33,10 +33,11 @@ extern volatile int racer_overlay_text_count;
 extern char racer_overlay_text_strings[64][128];
 extern short racer_overlay_text_positions[64][2];
 extern unsigned char racer_overlay_text_colors[64][4];
-typedef struct {char *text;unsigned int capacity;int active,anchor_left;} TextSpill;
+typedef struct {char *text;unsigned int capacity;int active,anchor_left,world;} TextSpill;
 static TextSpill text_spills[2][64];
 static int anchor_next_text_left;
 void racer_hud_anchor_next_text_left(void) {anchor_next_text_left=1;}
+int racer_drawing_world_labels(void);
 void *recomp_alloc(unsigned int);
 void recomp_free(void *);
 
@@ -86,6 +87,7 @@ RECOMP_PATCH void func_8003EA84(short x,short y,unsigned char r,unsigned char g,
         while(text[needed-1]) ++needed;
         spill->active=needed>116;
         spill->anchor_left=anchor_left;
+        spill->world=racer_drawing_world_labels();
         if(spill->active) {
             needed+=12;
             if(needed>spill->capacity) {
@@ -127,7 +129,11 @@ static int race_phase(void) {
     return (int)(*(u32 *)((unsigned char *)judge + 8) & 15);
 }
 static int race_hud(void) {return race_phase() == 1;}
-static int race_scene_hud(void) {int phase = race_phase();return phase == 1 || phase == 2 || phase == 6;}
+static int race_scene_hud(void) {int phase = race_phase();return phase == 0 || phase == 1 || phase == 2 || phase == 6;}
+static int race_scene_view(void) {
+    void *judge = func_8003F714(0x4A646765, 0);
+    return judge && !(*(u32 *)((unsigned char *)judge+4)&0x1000);
+}
 
 static int single_map_mode(void) {
     unsigned char *judge=func_8003F714(0x4A646765u,0);
@@ -284,15 +290,29 @@ void racer_draw_sprite_image(void *texture,short x,short y,float width,float hei
     if(image.canvas) racer_end_sprite_canvas();
 }
 
+enum {FIRST_LIGHT_SPRITE=68,LAST_LIGHT_SPRITE=165};
+static int drawing_light_sprites;
+static int light_sprite(const RacerSprite *sprite) {
+    return sprite>=racer_sprites+FIRST_LIGHT_SPRITE && sprite<=racer_sprites+LAST_LIGHT_SPRITE;
+}
+
 void racer_native_draw_sprite(RacerSprite *sprite,u32 mask,float sx,float sy);
 RECOMP_PATCH void racer_draw_sprite(RacerSprite *sprite, u32 mask, float sx, float sy) {
     u32 flags = sprite->flags;
+    if(sprite==racer_sprites && mask==0x800 && race_scene_view()) {
+        drawing_light_sprites=1;
+        for(int slot=FIRST_LIGHT_SPRITE;slot<=LAST_LIGHT_SPRITE;++slot)
+            racer_draw_sprite(&racer_sprites[slot],mask,sx,sy);
+        drawing_light_sprites=0;
+    }
     if (racer_sprites_hidden || !(flags & 0x20) || !(flags & mask)) return;
     if(racer_course_ui_hides_sprite(sprite))return;
     if(sprite==&racer_sprites[14] && race_hud())return;
     int curtain=!sprite->texture && sprite->width>=320.0f && sprite->height>=240.0f;
     if(!curtain && (replaces_menu_chrome() || racer_multiplayer_connection_owns_screen()) && !(mask&2)) return;
     int hud=race_scene_hud(),map=hud?single_map_mode():-1;
+    int light=mask==0x800 && light_sprite(sprite) && race_scene_view();
+    if(light && !drawing_light_sprites) return;
     if(hud && (map==0 || map==1) && racer_progress_map_hidden(sprite))return;
     racer_ui_widget((u32)sprite, (u32)sprite->texture ^
         (hud && ((sprite>=racer_sprites+5 && sprite<=racer_sprites+9) ||
@@ -303,10 +323,11 @@ RECOMP_PATCH void racer_draw_sprite(RacerSprite *sprite, u32 mask, float sx, flo
     if (curtain) divider = 1;
     if (divider) begin_full_width_overlay();
     int aligned = 0, stretch = 0, backdrop = 0,canvas = 0;
+    if(light) push_hud_scissor();
     float progress_x=sprite->x;
     int progress=racer_progress_hud_x(sprite,&progress_x);
     float cover=1.0f;
-    if (hud && sprite >= racer_sprites && sprite < racer_sprites + RACER_SPRITE_CAPACITY) {
+    if (hud && !light && sprite >= racer_sprites && sprite < racer_sprites + RACER_SPRITE_CAPACITY) {
         int slot = sprite - racer_sprites;
         int left = G_EX_ORIGIN_NONE, right = G_EX_ORIGIN_NONE;
         if (slot == 0 || (slot >= 27 && slot <= 34)) left = right = G_EX_ORIGIN_LEFT;
@@ -336,7 +357,7 @@ RECOMP_PATCH void racer_draw_sprite(RacerSprite *sprite, u32 mask, float sx, flo
             racer_gfx_cursor = gfx;
             stretch = 1;
         }
-    } else if (!hud && sprite->texture) {
+    } else if (!hud && !light && sprite->texture) {
         float width = ((short *)sprite->texture)[0] * sprite->width;
         float height = ((short *)sprite->texture)[1] * sprite->height;
         float left = sprite->x - ((flags&0x1000) ? width*0.5f : sprite->pivot_x);
@@ -367,11 +388,13 @@ RECOMP_PATCH void racer_draw_sprite(RacerSprite *sprite, u32 mask, float sx, flo
         if(map!=1 && band && display_y<55 && display_y>=10)display_y-=header_lift();
         if(damage_display_slot(slot) && damage_display_moved(map))display_y+=DAMAGE_DISPLAY_TARGET_Y0-DAMAGE_DISPLAY_Y0;
     }
-    int old_clip_left=racer_sprite_clip_left,old_clip_right=racer_sprite_clip_right;
-    if(backdrop) {
+    int old_clip[4]={racer_sprite_clip_left,racer_sprite_clip_right,racer_sprite_clip_top,racer_sprite_clip_bottom};
+    if(canvas || light) {
         float aspect=recomp_get_target_aspect_ratio(4.0f/3.0f)/(4.0f/3.0f);
+        if(aspect<1) aspect=1;
         racer_sprite_clip_left=(int)(racer_video_dimensions[0]*(1-aspect)*.5f)-1;
         racer_sprite_clip_right=(int)(racer_video_dimensions[0]*(1+aspect)*.5f)+1;
+        racer_sprite_clip_top=0;racer_sprite_clip_bottom=racer_video_dimensions[1];
     }
     image.sprite=sprite;
     image.sx=sx;image.sy=sy;
@@ -391,10 +414,11 @@ RECOMP_PATCH void racer_draw_sprite(RacerSprite *sprite, u32 mask, float sx, flo
         racer_gfx_cursor = gfx;
     }
     if (divider) end_full_width_overlay();
-    if (backdrop) {
-        racer_sprite_clip_left=old_clip_left;racer_sprite_clip_right=old_clip_right;
-        pop_hud_scissor();
+    if (canvas || light) {
+        racer_sprite_clip_left=old_clip[0];racer_sprite_clip_right=old_clip[1];
+        racer_sprite_clip_top=old_clip[2];racer_sprite_clip_bottom=old_clip[3];
     }
+    if (backdrop || light) pop_hud_scissor();
     racer_ui_widget(0, 0);
     racer_ui_moving_origin(0);
 }
@@ -418,12 +442,17 @@ static void draw_queued_text(int overlay,unsigned int i,char *stored) {
     if(!overlay && racer_profile_ui_hides_text(x,y)) return;
     if(results && (y<200 || x==88 || x==92 || x==265 || x==46)) return;
     int lift=0;
-    if(hud && damage_display_moved(map) && damage_display_text(text)) lift=DAMAGE_DISPLAY_Y0-DAMAGE_DISPLAY_TARGET_Y0;
+    if(spill->world) lift=0;
+    else if(hud && damage_display_moved(map) && damage_display_text(text)) lift=DAMAGE_DISPLAY_Y0-DAMAGE_DISPLAY_TARGET_Y0;
     else if(hud && map!=1 && y>=10 && y<55) lift=header_lift();
     if(lift) func_80011ECC(x,y-=lift);
     unsigned int key=(overlay ? 0x03000000u:0x01000000u)+i;
     racer_ui_widget(key,text_pattern(text)^(hud?(u32)(map+1)<<24:0));
-    if(!hud || !racer_progress_hud_text(key,text,x,y,color)) {
+    if(spill->world) {
+        push_hud_scissor();
+        func_80013DC0(text);
+        pop_hud_scissor();
+    } else if(!hud || !racer_progress_hud_text(key,text,x,y,color)) {
         int origin=G_EX_ORIGIN_NONE;
         if(x<=(hud ? 80:16) || (hud && spill->anchor_left)) origin=G_EX_ORIGIN_LEFT;
         if(x>=(hud ? 240:304)) origin=G_EX_ORIGIN_RIGHT;
@@ -442,7 +471,7 @@ void racer_draw_overlay_text(char *text) {
     draw_queued_text(1,(unsigned int)(text-racer_overlay_text_strings[0])/sizeof(racer_overlay_text_strings[0]),text);
 }
 static void release_spills(int overlay) {
-    for(int i=0;i<64;++i) text_spills[overlay][i].active=text_spills[overlay][i].anchor_left=0;
+    for(int i=0;i<64;++i) text_spills[overlay][i].active=text_spills[overlay][i].anchor_left=text_spills[overlay][i].world=0;
 }
 RECOMP_PATCH void racer_draw_text_queue(void) {
     racer_native_draw_text_queue();

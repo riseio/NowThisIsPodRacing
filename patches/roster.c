@@ -6,6 +6,7 @@
 #include "profile_names.h"
 #include "opponent_specs.h"
 #include "hooks.h"
+#include "pod_model.h"
 #define RACER_API_IMPLEMENTATION
 #include "../sdk/include/racer_api.h"
 
@@ -118,6 +119,29 @@ RECOMP_EXPORT int racer_register_pilot_key(const char *identity,unsigned int sou
         catalog_keys[pilot]=key;
     }
     return pilot;
+}
+RECOMP_EXPORT int racer_set_pilot_model(unsigned int pilot,const RacerPodModel *model,const RacerPodAttachments *attachments) {
+    enum {FOUR_ENGINES=29};
+    enum {COCKPIT=0,ENGINE=3,VIEW=6,CABLE_COCKPIT=9,CABLE_ENGINE=12,BINDER=15,EXHAUST=21};
+    if(!racer_catalog_registration_open || pilot<25 || pilot>=RACER_CATALOG_CAPACITY || !catalog_enabled[pilot]) return 0;
+    unsigned int *info=racer_catalog_info[pilot];
+    if(info[2]==FOUR_ENGINES || racer_rom_model((int)info[1])!=(int)info[1]) return 0;
+    if(attachments) for(unsigned int j=0;j<sizeof(*attachments)/4;++j) {
+        float value=((const float *)attachments)[j];
+        if(!(value>-100.0f && value<100.0f)) return 0;
+    }
+    if(!racer_create_pod_model(model,&info[1])) return 0;
+    if(attachments) for(int k=0;k<3;++k) {
+        float *geometry=catalog_geometry[pilot];
+        geometry[COCKPIT+k]=attachments->cockpit[k];
+        geometry[ENGINE+k]=attachments->engine[k];
+        geometry[VIEW+k]=attachments->view[k];
+        geometry[CABLE_COCKPIT+k]=attachments->cable_cockpit[k];
+        geometry[CABLE_ENGINE+k]=attachments->cable_engine[k];
+        geometry[BINDER+k]=attachments->binder[k];
+        geometry[EXHAUST+k]=attachments->exhaust[k];
+    }
+    return 1;
 }
 RECOMP_EXPORT int racer_get_catalog_pilot(unsigned int resident) {
     return resident<RACER_PILOTS ? (int)resident_catalog[resident] : -1;

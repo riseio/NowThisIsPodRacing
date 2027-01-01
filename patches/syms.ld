@@ -23,6 +23,7 @@ recomp_racer_import_audio_levels = 0x8F000408;
 recomp_racer_quitting = 0x8F000410;
 recomp_error = 0x8F000418;
 recomp_racer_quit_game = 0x8F000420;
+recomp_racer_light_visibility = 0x8F000428;
 
 recomp_get_input_blocked = 0x8F0001B8;
 sprintf_recomp = 0x8F0001C0;
@@ -46,3 +47,5 @@ recomp_prepare_racer_lighting = 0x8F000258;
 recomp_flush_racer_save = 0x8F000260;
 osContGetReadData_recomp = 0x8F000268;
 osContStartReadData_recomp = 0x8F000270;
+osViGetCurrentFramebuffer_recomp = 0x8F000278;
+osVirtualToPhysical_recomp = 0x8F000280;

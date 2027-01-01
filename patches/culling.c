@@ -9,9 +9,13 @@ int racer_shadow_bounds_enabled;
 float racer_shadow_camera[3];
 float racer_shadow_axes[2][2][3];
 int racer_shadow_axes_valid;
+float racer_shadow_light[3],racer_shadow_light_change;
+float racer_shadow_floor;
+int racer_shadow_volume_ready;
 static int mesh_caster_only;
+static int shadow_out_of_view(const float low[3],const float high[3]);
 static int shadow_caster(const float bounds[6]) {
-    if(!racer_shadow_bounds_enabled || (unsigned int)racer_model_stack_index>=33) return 0;
+    if(!racer_shadow_bounds_enabled || racer_drawing_mirror_image || (unsigned int)racer_model_stack_index>=33) return 0;
     const float *model=racer_model_stack[racer_model_stack_index];
     float low[3]={1e20f,1e20f,1e20f},high[3]={-1e20f,-1e20f,-1e20f};
     for(int corner=0;corner<8;++corner) {
@@ -24,9 +28,15 @@ static int shadow_caster(const float bounds[6]) {
     const float caster_radius=3.0f*6144.0f;
     for(int a=0;a<3;++a) if(high[a]<racer_shadow_camera[a]-caster_radius || low[a]>racer_shadow_camera[a]+caster_radius) return 0;
     if(racer_shadow_axes_valid) {
+        float size=0;
         float centre[3],half[3];
         for(int a=0;a<3;++a) {centre[a]=(low[a]+high[a])*.5f-racer_shadow_camera[a];half[a]=(high[a]-low[a])*.5f;}
-        const float reach=6144.0f*1.1f+256.0f;
+        for(int axis=0;axis<2;++axis) {
+            const float *v=racer_shadow_axes[0][axis];
+            float radius=__builtin_fabsf(v[0])*half[0]+__builtin_fabsf(v[1])*half[1]+__builtin_fabsf(v[2])*half[2];
+            if(radius>size) size=radius;
+        }
+        const float reach=(size<5.0f ? 543.0f+163.0f:size<17.0f ? 1827.0f:6144.0f)*1.1f+256.0f;
         int inside=0;
         for(int k=0;k<2 && !inside;++k) {
             int fits=1;
@@ -39,6 +49,7 @@ static int shadow_caster(const float bounds[6]) {
             inside=fits;
         }
         if(!inside) return 0;
+        if(shadow_out_of_view(low,high)) return 0;
     }
     return 1;
 }
@@ -63,7 +74,7 @@ static float widen(float limit,float tangent) {
 typedef struct {float projection[16],camera[3];unsigned int frame;} CullCamera;
 static CullCamera camera_history[4];
 void racer_culling_begin_view(int index,int cut,unsigned int frame,const float projection[16],const float camera[3]) {
-    widened_view=0;
+    widened_view=racer_shadow_volume_ready=0;
     if((unsigned int)index>=4) return;
     CullCamera *history=&camera_history[index];
     int continuous=index>0 && !cut && history->frame && history->frame+1==frame;
@@ -126,6 +137,56 @@ static int visible_between_frames(const float bounds[6]) {
         all&=out;
     }
     return !all;
+}
+
+typedef struct {float normal[3],offset,entering;} ShadowPlane;
+static ShadowPlane shadow_planes[14];
+static int shadow_plane_count;
+static void build_shadow_volume(void) {
+    const float *p=view_projection;
+    static float normal[5][3],offset[5],leaving[5];
+    float slack=camera_slack+64.0f+24576.0f*racer_shadow_light_change;
+    racer_shadow_volume_ready=1;shadow_plane_count=0;
+    if(racer_shadow_light_change>.01f) return;
+    for(int plane=0;plane<5;++plane) {
+        float value[4],norm=plane_norm[plane];
+        if(!(norm>0)) return;
+        for(int row=0;row<4;++row) {
+            const float *r=p+row*4;
+            value[row]=(plane==0 ? r[0]+widened_x*r[3]:plane==1 ? widened_x*r[3]-r[0]:
+                plane==2 ? r[1]+widened_y*r[3]:plane==3 ? widened_y*r[3]-r[1]:r[3])/norm;
+        }
+        leaving[plane]=0;offset[plane]=value[3];
+        for(int a=0;a<3;++a) {normal[plane][a]=value[a];leaving[plane]+=value[a]*racer_shadow_light[a];}
+    }
+    for(int i=0;i<5;++i) {
+        ShadowPlane *side=&shadow_planes[shadow_plane_count++];
+        for(int a=0;a<3;++a) side->normal[a]=normal[i][a];
+        side->offset=offset[i]+slack;
+        side->entering=leaving[i]<0 ? -leaving[i]:0;
+        if(leaving[i]<0) continue;
+        for(int j=0;j<5;++j) if(leaving[j]<0) {
+            ShadowPlane *edge=&shadow_planes[shadow_plane_count++];
+            for(int a=0;a<3;++a) edge->normal[a]=leaving[i]*normal[j][a]-leaving[j]*normal[i][a];
+            edge->entering=0;
+            edge->offset=leaving[i]*offset[j]-leaving[j]*offset[i]+slack*(leaving[i]-leaving[j]);
+        }
+    }
+}
+static int shadow_out_of_view(const float low[3],const float high[3]) {
+    if(!widened_view) return 0;
+    for(int i=0;i<16;++i) if(racer_view_projection[i]!=view_projection[i]) return 0;
+    if(!racer_shadow_volume_ready) build_shadow_volume();
+    float length=racer_shadow_light[2]>.01f ? (high[2]-racer_shadow_floor)/racer_shadow_light[2]:1e30f;
+    if(length<0) length=0;
+    for(int k=0;k<shadow_plane_count;++k) {
+        const ShadowPlane *plane=&shadow_planes[k];
+        float nearest=plane->offset+plane->entering*length;
+        for(int a=0;a<3;++a)
+            nearest+=plane->normal[a]*((plane->normal[a]>0 ? high[a]:low[a])-(racer_camera_relative_models ? view_camera[a]:0));
+        if(nearest<0) return 1;
+    }
+    return 0;
 }
 
 int racer_native_cull_bounds(const float bounds[6],int classify_inside);

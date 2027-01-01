@@ -17,6 +17,8 @@
 #include <string>
 #include "nfd.h"
 #include "audio.hpp"
+#include "deck_paddles.h"
+#include "frame_threads.hpp"
 #include "game_options.h"
 #include "online/platform.hpp"
 #include "online/revision.hpp"
@@ -245,9 +247,11 @@ ultramodern::input::connected_device_info_t connected_device(int player) {
 }
 
 RspUcodeFunc* get_rsp_microcode(const OSTask* task) {
-    if (task->t.type == M_AUDTASK) return [](uint8_t* rdram, uint32_t microcode) {
-        return static_cast<RspExitReason>(racer::local_aot::module().audio(rdram, microcode));
-    };
+    if (task->t.type == M_AUDTASK) {
+        return [](uint8_t* rdram, uint32_t microcode) {
+            return static_cast<RspExitReason>(racer::local_aot::module().audio(rdram, microcode));
+        };
+    }
     return nullptr;
 }
 
@@ -498,6 +502,7 @@ int main(int argc, char** argv) {
             .create_gfx = create_gfx,
             .create_window = create_window,
             .update_gfx = [](void*) {
+                racer::deck_paddles::update();
                 recompinput::handle_events();
 #ifndef _WIN32
                 if (termination_signal && !ultramodern::is_quitting()) {
@@ -510,6 +515,7 @@ int main(int argc, char** argv) {
                 if (ultramodern::is_quitting()) {begin_quit();return;}
                 racer::update_game_options(); racer::update_audio_options(); racer::audio::service_output_device(); racer::online::update_frontend();
                 racer_refresh_prompt_bindings();
+                racer::frame_threads::update();
                 if (ultramodern::is_quitting()) begin_quit();
             },
         };
@@ -532,11 +538,13 @@ int main(int argc, char** argv) {
         ultramodern::threads::callbacks_t threads_callbacks{
             .get_game_thread_name = racer_thread_name,
         };
+        recompui::renderer::prepare_texture_packs(mod_id);
         recomp::start({RACER_VERSION_MAJOR, RACER_VERSION_MINOR, RACER_VERSION_PATCH, ""}, {}, rsp_callbacks, renderer_callbacks,
                       audio_callbacks, input_callbacks, gfx_callbacks, events_callbacks,
                       error_callbacks, threads_callbacks);
         racer::online::platform_session().shutdown();
         racer::audio::shutdown();
+        racer::frame_threads::shutdown();
         NFD_Quit();
         SDL_Quit();
 #ifdef _WIN32

@@ -224,7 +224,7 @@ static void preset(int circuit) {
     rounds=0;
     for(unsigned int i=0;i<(circuit<0?1u:7u);++i) {
         int source=circuit<0?0:racer_circuit_course_ids[circuit][i];if(source<0 || source>=25)break;
-        schedule[rounds++]=(RacerSeasonCourse){source,3,0,RACER_TRACK_TIME_NOON};
+        schedule[rounds++]=(RacerSeasonCourse){source,3,0,RACER_TRACK_TIME_RANDOM};
     }
 }
 static void course_name(unsigned int source,char *out,unsigned int capacity) {
@@ -289,11 +289,14 @@ static void local_choice(void) {
     }
     else {racer_net_put_word(wire+size,process_nonce);if(racer_online_send(RACER_NET_HELLO,0,wire,size+4,1))visit_announced=1;}
 }
+unsigned int osGetCount_recomp(void);
 static int announce_config(RacerNetConfiguration *config,const RacerSeason *resume) {
     static RacerSeason next_season;
     if(config->round<config->rounds)
         racer_apply_track_time(&config->settings,config->schedule[config->round].time_of_day,
             recomp_get_racer_option(RACER_OPTION_LOCAL_MINUTE));
+    if(config->settings.start_minute==RACER_START_MINUTE_RANDOM)
+        config->settings.start_minute=racer_random_start_minute(osGetCount_recomp()^config->epoch*2654435761u);
     if(!resume) {
         unsigned int keys[12][2];
         for(unsigned int i=0;i<config->entrants;++i) {keys[i][0]=config->racer[i].key[0];keys[i][1]=config->racer[i].key[1];}
@@ -783,7 +786,7 @@ int racer_online_course(unsigned char *hang,int entering) {
         browse(pressed,rounds+2);
         if(accept) {
             if((unsigned int)cursor<rounds) {edit_round=cursor;go(ROUND);}
-            else if((unsigned int)cursor==rounds && rounds<32) {track_set=4;edit_round=rounds;schedule[rounds++]=(RacerSeasonCourse){0,3,0,RACER_TRACK_TIME_NOON};go(ROUND);}
+            else if((unsigned int)cursor==rounds && rounds<32) {track_set=4;edit_round=rounds;schedule[rounds++]=(RacerSeasonCourse){0,3,0,RACER_TRACK_TIME_RANDOM};go(ROUND);}
             else if((unsigned int)cursor==rounds+1) {revise_configuration();go(LOBBY);}
         }
         if(back) {revise_configuration();go(LOBBY);}

@@ -76,7 +76,7 @@ index 2cdcf18..5463eeb 100644
  
      D3D12GraphicsPipeline::~D3D12GraphicsPipeline() {
 diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
-index f1dd503..151ff0f 100644
+index f1dd503..2cfb634 100644
 --- a/plume_vulkan.cpp
 +++ b/plume_vulkan.cpp
 @@ -9,10 +9,12 @@
@@ -185,7 +185,87 @@ index f1dd503..151ff0f 100644
  
              sampleLocations.sType = VK_STRUCTURE_TYPE_PIPELINE_SAMPLE_LOCATIONS_STATE_CREATE_INFO_EXT;
              sampleLocations.sampleLocationsEnable = true;
-@@ -2592,6 +2593,7 @@ namespace plume {
+@@ -2349,6 +2350,9 @@ namespace plume {
+         VkResult res = vkCreateSwapchainKHR(commandQueue->device->vk, &createInfo, nullptr, &vk);
+         if (res != VK_SUCCESS) {
+             fprintf(stderr, "vkCreateSwapchainKHR failed with error code 0x%X.\n", res);
++
++            vk = VK_NULL_HANDLE;
++            replaceSwapChain(createInfo.oldSwapchain);
+             return false;
+         }
+ 
+@@ -2358,9 +2362,7 @@ namespace plume {
+         // Reset present counter.
+         presentCount = 1;
+ 
+-        if (createInfo.oldSwapchain != VK_NULL_HANDLE) {
+-            vkDestroySwapchainKHR(commandQueue->device->vk, createInfo.oldSwapchain, nullptr);
+-        }
++        replaceSwapChain(createInfo.oldSwapchain);
+ 
+         uint32_t retrievedImageCount = 0;
+         vkGetSwapchainImagesKHR(commandQueue->device->vk, vk, &retrievedImageCount, nullptr);
+@@ -2447,14 +2449,33 @@ namespace plume {
+     }
+ 
+     uint32_t VulkanSwapChain::getRefreshRate() const {
++        const uint64_t duration = refreshDuration.load();
++        return (duration > 0) ? uint32_t(std::lround(1000000000.0 / duration)) : 0;
++    }
++
++    uint64_t VulkanSwapChain::queryRefreshDuration(VkSwapchainKHR swapChain) const {
+         VkRefreshCycleDurationGOOGLE refreshCycle = {};
+-        VkResult res = vkGetRefreshCycleDurationGOOGLE(commandQueue->device->vk, vk, &refreshCycle);
++        VkResult res = vkGetRefreshCycleDurationGOOGLE(commandQueue->device->vk, swapChain, &refreshCycle);
+         if (res != VK_SUCCESS) {
+             fprintf(stderr, "vkGetRefreshCycleDurationGOOGLE failed with error code 0x%X.\n", res);
+             return 0;
+         }
+ 
+-        return std::lround(1000000000.0 / refreshCycle.refreshDuration);
++        return refreshCycle.refreshDuration;
++    }
++
++    void VulkanSwapChain::replaceSwapChain(VkSwapchainKHR previous) {
++        auto destroy = [this](VkSwapchainKHR swapChain) {
++            vkDestroySwapchainKHR(commandQueue->device->vk, swapChain, nullptr);
++        };
++
++        if (commandQueue->device->capabilities.displayTiming) {
++            refreshTracker.replace(vk, desc.textureCount, [this](VkSwapchainKHR swapChain) { return queryRefreshDuration(swapChain); }, destroy);
++            refreshDuration = refreshTracker.duration();
++        }
++        else if (previous != VK_NULL_HANDLE) {
++            destroy(previous);
++        }
+     }
+ 
+     void VulkanSwapChain::getWindowSize(uint32_t &dstWidth, uint32_t &dstHeight) const {
+@@ -2491,10 +2512,22 @@ namespace plume {
+             return false;
+         }
+ 
++        if (commandQueue->device->capabilities.displayTiming) {
++            refreshTracker.acquired([this](VkSwapchainKHR swapChain) { return queryRefreshDuration(swapChain); }, [this](VkSwapchainKHR swapChain) {
++                vkDestroySwapchainKHR(commandQueue->device->vk, swapChain, nullptr);
++            });
++
++            refreshDuration = refreshTracker.duration();
++        }
++
+         return true;
+     }
+ 
+     void VulkanSwapChain::releaseSwapChain() {
++        refreshTracker.clear([this](VkSwapchainKHR swapChain) {
++            vkDestroySwapchainKHR(commandQueue->device->vk, swapChain, nullptr);
++        });
++
+         if (vk != VK_NULL_HANDLE) {
+             vkDestroySwapchainKHR(commandQueue->device->vk, vk, nullptr);
+             vk = VK_NULL_HANDLE;
+@@ -2592,6 +2625,7 @@ namespace plume {
              }
  
              depthReference.attachment = uint32_t(attachments.size());
@@ -193,7 +273,7 @@ index f1dd503..151ff0f 100644
              depthReference.layout = desc.depthAttachmentReadOnly ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
  
              // Upgrade the operations to NONE if supported. Fixes the following validation issue: https://github.com/KhronosGroup/Vulkan-ValidationLayers/issues/2349
-@@ -2609,6 +2611,12 @@ namespace plume {
+@@ -2609,6 +2643,12 @@ namespace plume {
              attachments.emplace_back(attachment);
          }
  
@@ -206,7 +286,7 @@ index f1dd503..151ff0f 100644
          VkSubpassDescription subpass = {};
          subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
          subpass.pColorAttachments = !colorReferences.empty() ? colorReferences.data() : nullptr;
-@@ -3082,7 +3090,7 @@ namespace plume {
+@@ -3082,7 +3122,7 @@ namespace plume {
              scissorVector.clear();
  
              for (uint32_t i = 0; i < count; i++) {
@@ -215,7 +295,7 @@ index f1dd503..151ff0f 100644
              }
  
              if (!scissorVector.empty()) {
-@@ -3091,7 +3099,7 @@ namespace plume {
+@@ -3091,7 +3131,7 @@ namespace plume {
          }
          else {
              // Single element fast path.
@@ -224,7 +304,7 @@ index f1dd503..151ff0f 100644
              vkCmdSetScissor(vk, 0, 1, &scissor);
          }
      }
-@@ -3118,10 +3126,10 @@ namespace plume {
+@@ -3118,10 +3158,10 @@ namespace plume {
          if (clearRectsCount > 0) {
              for (uint32_t i = 0; i < clearRectsCount; i++) {
                  VkClearRect clearRect;
@@ -239,7 +319,7 @@ index f1dd503..151ff0f 100644
                  clearRect.baseArrayLayer = 0;
                  clearRect.layerCount = 1;
                  rectVector.emplace_back(clearRect);
-@@ -3149,6 +3157,8 @@ namespace plume {
+@@ -3149,6 +3189,8 @@ namespace plume {
          thread_local std::vector<VkClearRect> rectVector;
          clearCommonRectVector(targetFramebuffer->getWidth(), targetFramebuffer->getHeight(), clearRects, clearRectsCount, rectVector);
  
@@ -248,7 +328,7 @@ index f1dd503..151ff0f 100644
          VkClearAttachment attachment = {};
          auto &rgba = attachment.clearValue.color.float32;
          rgba[0] = colorValue.r;
-@@ -3169,6 +3179,8 @@ namespace plume {
+@@ -3169,6 +3211,8 @@ namespace plume {
          thread_local std::vector<VkClearRect> rectVector;
          clearCommonRectVector(targetFramebuffer->getWidth(), targetFramebuffer->getHeight(), clearRects, clearRectsCount, rectVector);
  
@@ -257,7 +337,7 @@ index f1dd503..151ff0f 100644
          VkClearAttachment attachment = {};
          attachment.clearValue.depthStencil.depth = depthValue;
          attachment.clearValue.depthStencil.stencil = stencilValue;
-@@ -3476,6 +3488,21 @@ namespace plume {
+@@ -3476,6 +3520,21 @@ namespace plume {
              beginInfo.framebuffer = targetFramebuffer->vk;
              beginInfo.renderArea.extent.width = targetFramebuffer->width;
              beginInfo.renderArea.extent.height = targetFramebuffer->height;
@@ -279,7 +359,7 @@ index f1dd503..151ff0f 100644
              vkCmdBeginRenderPass(vk, &beginInfo, VkSubpassContents::VK_SUBPASS_CONTENTS_INLINE);
              activeRenderPass = targetFramebuffer->renderPass;
          }
-@@ -3573,15 +3600,18 @@ namespace plume {
+@@ -3573,15 +3632,18 @@ namespace plume {
          assert(commandListCount > 0);
  
          thread_local std::vector<VkSemaphore> waitSemaphoreVector;
@@ -298,7 +378,7 @@ index f1dd503..151ff0f 100644
          }
  
          for (uint32_t i = 0; i < signalSemaphoreCount; i++) {
-@@ -3601,11 +3631,10 @@ namespace plume {
+@@ -3601,11 +3663,10 @@ namespace plume {
          submitInfo.pCommandBuffers = commandBuffers.data();
          submitInfo.commandBufferCount = uint32_t(commandBuffers.size());
  
@@ -311,7 +391,7 @@ index f1dd503..151ff0f 100644
          }
  
          if (!signalSemaphoreVector.empty()) {
-@@ -4165,7 +4194,9 @@ namespace plume {
+@@ -4165,7 +4226,9 @@ namespace plume {
      }
  
      std::unique_ptr<RenderShader> VulkanDevice::createShader(const void *data, uint64_t size, const char *entryPointName, RenderShaderFormat format) {
@@ -322,7 +402,7 @@ index f1dd503..151ff0f 100644
      }
  
      std::unique_ptr<RenderSampler> VulkanDevice::createSampler(const RenderSamplerDesc &desc) {
-@@ -4173,11 +4204,15 @@ namespace plume {
+@@ -4173,11 +4236,15 @@ namespace plume {
      }
  
      std::unique_ptr<RenderPipeline> VulkanDevice::createComputePipeline(const RenderComputePipelineDesc &desc) {
@@ -341,10 +421,27 @@ index f1dd503..151ff0f 100644
  
      std::unique_ptr<RenderPipeline> VulkanDevice::createRaytracingPipeline(const RenderRaytracingPipelineDesc &desc, const RenderPipeline *previousPipeline) {
 diff --git a/plume_vulkan.h b/plume_vulkan.h
-index 0a1edbe..8ca7da3 100644
+index 0a1edbe..116a7a3 100644
 --- a/plume_vulkan.h
 +++ b/plume_vulkan.h
-@@ -131,7 +131,7 @@ namespace plume {
+@@ -9,6 +9,7 @@
+ 
+ #include "plume_render_interface.h"
+ 
++#include <atomic>
+ #include <mutex>
+ #include <set>
+ #include <unordered_map>
+@@ -41,6 +42,8 @@
+ #pragma clang diagnostic pop
+ #endif
+ 
++#include "plume_vulkan_helpers.h"
++
+ namespace plume {
+     struct VulkanCommandQueue;
+     struct VulkanDevice;
+@@ -131,7 +134,7 @@ namespace plume {
      struct VulkanPipelineLayout : RenderPipelineLayout {
          VkPipelineLayout vk = VK_NULL_HANDLE;
          std::vector<VkPushConstantRange> pushConstantRanges;
@@ -353,7 +450,26 @@ index 0a1edbe..8ca7da3 100644
          VulkanDevice *device = nullptr;
  
          VulkanPipelineLayout(VulkanDevice *device, const RenderPipelineLayoutDesc &desc);
-@@ -273,6 +273,9 @@ namespace plume {
+@@ -242,6 +245,9 @@ namespace plume {
+         bool immediatePresentModeSupported = false;
+         bool mailboxPresentModeSupported = false;
+ 
++        VulkanRefreshTracker refreshTracker;
++        std::atomic<uint64_t> refreshDuration = 0;
++
+         VulkanSwapChain(VulkanCommandQueue *commandQueue, const RenderSwapChainDesc &desc);
+         ~VulkanSwapChain() override;
+         bool present(uint32_t textureIndex, RenderCommandSemaphore **waitSemaphores, uint32_t waitSemaphoreCount) override;
+@@ -261,6 +267,8 @@ namespace plume {
+         void getWindowSize(uint32_t &dstWidth, uint32_t &dstHeight) const;
+         void releaseSwapChain();
+         void releaseImageViews();
++        void replaceSwapChain(VkSwapchainKHR previous);
++        uint64_t queryRefreshDuration(VkSwapchainKHR swapChain) const;
+     };
+ 
+     struct VulkanFramebuffer : RenderFramebuffer {
+@@ -273,6 +281,9 @@ namespace plume {
          bool depthAttachmentReadOnly = false;
          uint32_t width = 0;
          uint32_t height = 0;
@@ -365,17 +481,19 @@ index 0a1edbe..8ca7da3 100644
          ~VulkanFramebuffer() override;
 diff --git a/plume_vulkan_helpers.h b/plume_vulkan_helpers.h
 new file mode 100644
-index 0000000..0a668d9
+index 0000000..a3e64c6
 --- /dev/null
 +++ b/plume_vulkan_helpers.h
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,128 @@
 +// Copyright (c) 2024 renderbag and contributors. All rights reserved.
 +// Licensed under the MIT license. See LICENSE file for details.
 +
 +#pragma once
 +
 +#include <algorithm>
++#include <cstdint>
 +#include <limits>
++#include <vector>
 +#include <volk.h>
 +#include "plume_render_interface_types.h"
 +
@@ -397,4 +515,101 @@ index 0000000..0a668d9
 +        const int32_t bottom = std::clamp(rect.bottom, top, maxY);
 +        return { { left, top }, { uint32_t(right - left), uint32_t(bottom - top) } };
 +    }
++
++    class VulkanRefreshTracker {
++    public:
++        template <typename Query, typename Destroy>
++        void replace(VkSwapchainKHR swapChain, uint32_t imageCount, Query &&query, Destroy &&destroy) {
++            const uint64_t previousInitialDuration = current.initialDuration;
++            if (current.vk != VK_NULL_HANDLE) {
++                if (replaced.size() >= MaxReplaced) {
++                    update(query);
++                    destroy(replaced.front().vk);
++                    replaced.erase(replaced.begin());
++                }
++
++                replaced.emplace_back(current);
++            }
++
++            for (Entry &entry : replaced) {
++                entry.acquiresLeft = imageCount + 1;
++            }
++
++            current = {};
++            if (swapChain != VK_NULL_HANDLE) {
++                current.vk = swapChain;
++                current.duration = query(swapChain);
++                current.initialDuration = current.duration;
++
++                if ((previousInitialDuration > 0) && (current.initialDuration != previousInitialDuration)) {
++                    announcedDuration = 0;
++                }
++            }
++
++            update(query);
++        }
++
++        template <typename Query, typename Destroy>
++        void acquired(Query &&query, Destroy &&destroy) {
++            update(query);
++
++            for (size_t i = 0; i < replaced.size();) {
++                if (--replaced[i].acquiresLeft == 0) {
++                    destroy(replaced[i].vk);
++                    replaced.erase(replaced.begin() + i);
++                }
++                else {
++                    i++;
++                }
++            }
++        }
++
++        template <typename Destroy>
++        void clear(Destroy &&destroy) {
++            for (const Entry &entry : replaced) {
++                destroy(entry.vk);
++            }
++
++            replaced.clear();
++            current = {};
++        }
++
++        uint64_t duration() const {
++            return (announcedDuration > 0) ? announcedDuration : current.duration;
++        }
++
++    private:
++        static constexpr size_t MaxReplaced = 4;
++
++        struct Entry {
++            VkSwapchainKHR vk = VK_NULL_HANDLE;
++            uint64_t initialDuration = 0;
++            uint64_t duration = 0;
++            uint32_t acquiresLeft = 0;
++        };
++
++        template <typename Query>
++        void update(Query &&query) {
++            for (Entry &entry : replaced) {
++                update(entry, query);
++            }
++
++            if (current.vk != VK_NULL_HANDLE) {
++                update(current, query);
++            }
++        }
++
++        template <typename Query>
++        void update(Entry &entry, Query &&query) {
++            const uint64_t duration = query(entry.vk);
++            if ((duration > 0) && (duration != entry.duration)) {
++                entry.duration = duration;
++                announcedDuration = duration;
++            }
++        }
++
++        Entry current;
++        std::vector<Entry> replaced;
++        uint64_t announcedDuration = 0;
++    };
 +}

@@ -30,6 +30,7 @@ void racer_begin_transform_frame(void);
 void racer_finish_transform_frame(void);
 void racer_begin_visibility_frame(void *menu, int state);
 void racer_visibility_set_view(int index);
+void racer_visibility_view_fog(int enabled);
 void racer_finish_visibility_frame(void);
 void racer_set_transform_view(int index);
 void racer_cut_camera_interpolation(unsigned int view);
@@ -60,6 +61,8 @@ static inline void racer_expanded_viewport(short output[8],const RacerViewport *
     }
 }
 
+float racer_displayed_viewport(const RacerViewport *view,short output[8]);
+
 static inline void racer_gbi(Gfx **gfx, u32 word0, u32 word1) {
     (*gfx)->values.word0 = word0;
     (*gfx)->values.word1 = word1;
@@ -83,3 +86,4 @@ static inline void racer_fill_rectangle(Gfx **gfx, int left_origin, int right_or
     racer_gbi(gfx, 0xF6000000u | ((u32)right << 14) | ((u32)bottom << 2),
         ((u32)left << 14) | ((u32)top << 2));
 }
+extern int racer_drawing_mirror_image;

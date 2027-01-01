@@ -4,6 +4,7 @@
 #include "ui_geometry.h"
 #include "lighting.h"
 #include "hooks.h"
+#include "model_detail.h"
 
 typedef struct RacerNode {
     u32 type, flags04, flags08;
@@ -41,7 +42,7 @@ static u32 next_node_id = 0x20000000u, node_id_count, parent_id, active_transfor
 #define LOD_INDEX_KEY 0xF0000000u
 #define LOD_BATCH_KEY 0xF1000000u
 #define LOD_SAVED 16u
-#define LOD_SELECTORS 64u
+#define LOD_SELECTORS 256u
 static int lod_scope, lod_switched;
 #define DRAWING_STACK 96u
 static struct {const RacerNode *node;u32 parent,transform,parent_transform;unsigned char flags;} drawing_stack[DRAWING_STACK];
@@ -52,7 +53,7 @@ static struct { int scope, switched; u32 transform; } lod_saved[LOD_SAVED];
 static struct { u32 id, frame; int selected; } lod_selections[LOD_SELECTORS];
 static int in_lod_scope(u32 transform) {return lod_scope && transform == lod_scope_transform;}
 static int lod_selection_changed(u32 id, int selected) {
-    u32 frame = racer_graphics_frame_number, slot = (id * 2654435761u) >> 26;
+    u32 frame = racer_graphics_frame_number, slot = (id * 2654435761u) >> 24;
     for (u32 probes = 0; probes < LOD_SELECTORS; ++probes, slot = (slot + 1) & (LOD_SELECTORS - 1)) {
         if (lod_selections[slot].id == id) {
             int changed = lod_selections[slot].frame + 1 == frame && lod_selections[slot].selected != selected;
@@ -66,6 +67,44 @@ static int lod_selection_changed(u32 id, int selected) {
     }
     return 1;
 }
+#define LOD_NATIVE_DISTANCE 10.0f
+#define LOD_LENS 1.3f
+#define LOD_KEEP .08f
+#define LOD_MIRROR_IMAGE 2
+#define LOD_MIRROR_DISTANCE 5.0f
+#define MIRROR_IMAGE_BEHIND 100.0f
+extern const RacerNode racer_mirrored_pods;
+int racer_drawing_mirror_image;
+extern float racer_model_stack[33][12];
+extern int racer_model_stack_index;
+float racer_font_resolution_scale(void);
+static float level_distance(const RacerNode *node) {
+    if(!drawing_depth || racer_menu_scoped_models || !racer_lighting_race_view_active() || (u32)racer_model_stack_index>=33) return LOD_NATIVE_DISTANCE;
+    const float *limit=node->data.transform;
+    RacerSight at=racer_sight(racer_model_stack[racer_model_stack_index]+9);
+    if(!(at.distance>0)) return LOD_NATIVE_DISTANCE;
+    float distance=at.distance*LOD_LENS/(at.lens*racer_font_resolution_scale());
+    if(limit[2]>=1000) distance*=100;
+    if(racer_drawing_mirror_image) {
+        distance*=LOD_MIRROR_DISTANCE;
+        if(distance<limit[LOD_MIRROR_IMAGE]) return limit[LOD_MIRROR_IMAGE];
+    }
+    if(!(distance>LOD_NATIVE_DISTANCE)) return LOD_NATIVE_DISTANCE;
+    u32 frame=racer_graphics_frame_number,slot=(parent_id*2654435761u)>>24;
+    for(u32 probes=0;probes<LOD_SELECTORS && lod_selections[slot].id;++probes,slot=(slot+1)&(LOD_SELECTORS-1)) {
+        if(lod_selections[slot].id!=parent_id) continue;
+        int last=lod_selections[slot].selected;
+        if(lod_selections[slot].frame+1!=frame || last<0 || last>=7) break;
+        if(distance>=limit[last]*(1-LOD_KEEP) && distance<limit[last+1]*(1+LOD_KEEP)) {
+            if(distance<limit[last]) distance=limit[last];
+            if(distance>=limit[last+1]) distance=limit[last+1]*.999f;
+        }
+        break;
+    }
+    return distance;
+}
+void racer_model_distance(RacerRegisters *h) {HOOK_FLOAT(h,14)=level_distance((const RacerNode *)h->r[REG_A0]);}
+
 void racer_reload_current_matrix_group(void);
 void racer_forget_loaded_matrix(void);
 static const u32 identity_fixed[16] __attribute__((aligned(8)))={
@@ -119,6 +158,7 @@ void racer_native_release_model_references(u32 first_free);
 RECOMP_PATCH void racer_release_model_references(u32 first_free) {
     racer_release_menu_composition(first_free);
     racer_retire_lighting_references(first_free);
+    racer_retire_smooth_models(first_free);
     racer_native_release_model_references(first_free);
     for (u32 i = 0; i < ID_CACHE_SIZE;) {
         if (node_ids[i].id && node_ids[i].node >= first_free && node_ids[i].node < RACER_BASE_RDRAM_END)
@@ -148,7 +188,7 @@ void racer_begin_transform_frame(void) {
     parent_id = 0;
     active_transform_id = active_parent_transform_id = active_mesh_id = active_batch_id = 0;
     lod_scope = lod_switched = 0;lod_saved_depth = 0;active_mesh_node = 0;
-    drawing_depth = menu_depth = 0;
+    drawing_depth = menu_depth = 0;racer_drawing_mirror_image = 0;
 }
 
 void racer_set_transform_view(int index) {
@@ -220,6 +260,7 @@ u32 racer_begin_mesh_batch(const void *batch) {
 #define NODE_LIGHTING 2
 #define NODE_GROUP 4
 #define NODE_LEVEL 8
+#define NODE_MIRROR_IMAGE 16
 
 static u32 node_identity(RacerNode *node, u32 type, unsigned char *flags) {
     const RacerNode *parent = drawing_depth ? drawing_stack[drawing_depth - 1].node : 0;
@@ -274,13 +315,14 @@ static void end_menu_model(void) {
 int racer_draw_node_begin(RacerRegisters *h) {
     RacerNode *node=(RacerNode *)h->r[REG_S3];
     if(racer_selection_hides_model(node)) return 1;
+    if(racer_drawing_mirror_image && drawing_stack[drawing_depth-1].node==&racer_mirrored_pods && racer_sight(node->data.transform+9).ahead<-MIRROR_IMAGE_BEHIND) return 1;
     int lighting=racer_lighting_begin_node(node);
-    if(lighting<0) return 1;
     if(drawing_depth>=DRAWING_STACK) racer_fatal("Model hierarchy nested too deeply.");
     u32 type=node->type;
     unsigned char flags=lighting ? NODE_LIGHTING:0;
     u32 id=node_identity(node,type,&flags);
     if(racer_menu_scoped_models && begin_menu_model(node,type)) flags|=NODE_DRAWN_MENU;
+    if(node==&racer_mirrored_pods) {flags|=NODE_MIRROR_IMAGE;racer_drawing_mirror_image=1;}
     drawing_stack[drawing_depth].node=node;
     drawing_stack[drawing_depth].parent=parent_id;
     drawing_stack[drawing_depth].transform=active_transform_id;
@@ -301,6 +343,7 @@ int racer_draw_node_begin(RacerRegisters *h) {
 void racer_draw_node_end(u32 material) {
     unsigned char flags=drawing_stack[--drawing_depth].flags;
     if(flags&NODE_GROUP) gEXPopMatrixGroup(racer_draw_cursor++,0);
+    if(flags&NODE_MIRROR_IMAGE) {racer_drawing_mirror_image=0;racer_lighting_caster_only(0);}
     if(flags&NODE_LEVEL) {
         --lod_saved_depth;
         lod_scope=lod_saved[lod_saved_depth].scope;
@@ -327,7 +370,9 @@ void racer_draw_mesh(RacerNode *node) {
         tag_model(&racer_draw_cursor,active_transform_id,G_EX_PUSH);
         racer_gbi(&racer_draw_cursor,0xDA380001u,(u32)identity_fixed);
     } else if(!racer_matrix_dirty && !racer_matrix_load_pending) racer_reload_current_matrix_group();
+    racer_select_model_detail((void *const *)node->children,node->child_count);
     func_800374C4(node);
+    racer_restore_model_detail();
     racer_lighting_material(0);
     racer_lighting_caster_only(0);
     if(!software) gEXPopMatrixGroup(racer_draw_cursor++,0);

@@ -31,6 +31,7 @@ void recomp_save_racer_names(uint8_t* rdram, recomp_context* context);
 void recomp_flush_racer_save(uint8_t* rdram, recomp_context* context);
 void recomp_validate_racer_lighting(uint8_t* rdram, recomp_context* context);
 void recomp_prepare_racer_lighting(uint8_t* rdram, recomp_context* context);
+void recomp_racer_light_visibility(uint8_t* rdram, recomp_context* context);
 void recomp_racer_network_status(uint8_t* rdram, recomp_context* context);
 void recomp_racer_network_send(uint8_t* rdram, recomp_context* context);
 void recomp_racer_network_receive(uint8_t* rdram, recomp_context* context);

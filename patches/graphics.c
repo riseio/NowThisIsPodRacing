@@ -6,6 +6,7 @@
 #include "camera_history.h"
 #include "lighting.h"
 #include "gameplay.h"
+#include "model_detail.h"
 #include "rt64_raster_lighting.h"
 
 static unsigned int projection_id;
@@ -75,14 +76,16 @@ static void capture_camera_owners(void) {
 extern double racer_frame_delta_seconds;
 static RT64RasterPostEffectV1 post_effects[2][4] __attribute__((aligned(8)));
 static int post_pending_view=-1;
+void racer_begin_light_sprites(int index);
+unsigned int racer_light_sprite_points(int index,unsigned int *info);
 static void queue_post_effect(int index) {
     post_pending_view=-1;
     if(index<1 || index>3 || !racer_lighting_race_view_active()) return;
+    racer_begin_light_sprites(index);
     unsigned int motion=recomp_get_racer_option(RACER_OPTION_MOTION_BLUR);
     unsigned int focus=recomp_get_racer_option(RACER_OPTION_DEPTH_OF_FIELD);
     int racer_weather_view_active(void);
     int weather=racer_weather_view_active();
-    if(!motion && !focus && !weather) return;
     RT64RasterPostEffectV1 *effect=&post_effects[racer_framebuffer_set][index];
     unsigned char *bytes=(unsigned char *)effect;
     for(unsigned int i=0;i<sizeof(*effect);++i) bytes[i]=0;
@@ -115,12 +118,17 @@ static void queue_post_effect(int index) {
     }
     effect->focusDistance=distance;
     if(weather) effect->flags|=RT64_RASTER_POST_WEATHER;
-    if(effect->flags) post_pending_view=index;
+    if(racer_lighting_glow_active()) effect->flags|=RT64_RASTER_POST_GLOW;
+    post_pending_view=index;
 }
 static void emit_post_effect(Gfx **gfx) {
     int view=post_pending_view;
     post_pending_view=-1;
     if(view<1 || view>3) return;
+    RT64RasterPostEffectV1 *effect=&post_effects[racer_framebuffer_set][view];
+    effect->lightPointAddress=racer_light_sprite_points(view,&effect->lightPointInfo);
+    if(effect->lightPointAddress) effect->flags|=RT64_RASTER_POST_LIGHT_VISIBILITY;
+    if(!effect->flags) return;
     racer_reserve_graphics(*gfx,1);
     gEXSetRasterPostEffect((*gfx)++,&post_effects[racer_framebuffer_set][view]);
 }
@@ -203,6 +211,7 @@ void racer_reserve_graphics(Gfx *cursor, unsigned int count) {
 extern double racer_frame_delta_seconds;
 extern int racer_pacing_on_schedule;
 float racer_native_far_plane(int index);
+int racer_draws_extended_distance(void);
 static unsigned int source_refresh_rate(void) {
     static float intervals[8] = {1.0f/60,1.0f/60,1.0f/60,1.0f/60,1.0f/60,1.0f/60,1.0f/60,1.0f/60};
     static unsigned int cursor, reported = 60, pending, pending_frames;
@@ -257,6 +266,7 @@ RECOMP_PATCH void racer_begin_graphics(int full_zbuffer) {
     racer_update_lighting();
     racer_begin_lighting_frame();
     racer_compose_menu_scene(-1);
+    racer_show_smooth_models(recomp_get_racer_option(RACER_OPTION_SMOOTH_MODELS)!=0);
     racer_begin_transform_frame();
     capture_pod_boundaries(menu,menu_state);
     racer_begin_matrix_ownership();
@@ -276,6 +286,7 @@ RECOMP_PATCH void racer_begin_graphics(int full_zbuffer) {
     gEXSetForcedMatrixWorld(gfx++, (racer_game_render_flags & 0x4000) ?
         G_EX_FORCED_WORLD_LOADED_FLIP_X : G_EX_FORCED_WORLD_LOADED);
     gEXSetNearClipping(gfx++, 0);
+    gEXSetFarClipping(gfx++, !racer_draws_extended_distance());
     gEXSetTexcoordWrapPoint(gfx++, 256 * 4, 256 * 4);
     gEXSetRasterLighting(gfx++,0);
     gEXSetRasterCasterOnly(gfx++,0);
@@ -294,6 +305,17 @@ RECOMP_PATCH void racer_begin_graphics(int full_zbuffer) {
 
 void racer_native_set_viewport(int index);
 static int selected_view;
+float racer_displayed_viewport(const RacerViewport *view,short output[8]) {
+    int width=racer_video_dimensions[0],height=racer_video_dimensions[1];
+    int top=view->top*height/240,bottom=view->bottom*height/240;
+    float aspect=recomp_get_target_aspect_ratio(4.0f/3.0f)/(4.0f/3.0f);
+    if(view->left<=8 && view->right>=312 && aspect>1.0f) {
+        racer_expanded_viewport(output,view,width,height,&top,&bottom);
+        return (aspect-1.0f)*width*.5f;
+    }
+    for(int i=0;i<8;++i) output[i]=view->viewport[i];
+    return 0;
+}
 void racer_load_view_projection(Gfx **cursor) {
     int index=selected_view;
     RacerViewport *view = &racer_viewports[index];

@@ -393,8 +393,32 @@ index 2f22456..2f4682a 100644
          });
  
          NLOHMANN_JSON_SERIALIZE_ENUM(ultramodern::renderer::WindowMode, {
+diff --git a/ultramodern/include/ultramodern/renderer_context.hpp b/ultramodern/include/ultramodern/renderer_context.hpp
+index d60c4ec..3bc075c 100644
+--- a/ultramodern/include/ultramodern/renderer_context.hpp
++++ b/ultramodern/include/ultramodern/renderer_context.hpp
+@@ -84,6 +84,8 @@ namespace ultramodern {
+ 
+                 virtual void enable_instant_present() = 0;
+                 virtual void send_dl(const OSTask* task) = 0;
++
++                virtual bool finish_dl(bool wait) { (void)wait; return true; }
+                 virtual void send_dummy_workload(uint32_t fb_address) = 0;
+                 virtual void update_screen() = 0;
+                 virtual void shutdown() = 0;
+@@ -117,6 +119,10 @@ namespace ultramodern {
+         std::unique_ptr<RendererContext> create_render_context(uint8_t* rdram, WindowHandle window_handle, bool developer_mode);
+ 
+         std::string get_graphics_api_name(GraphicsApi api);
++
++        void on_dl_rendered();
++
++        void on_dl_read();
+     }
+ }
+ 
 diff --git a/ultramodern/include/ultramodern/ultramodern.hpp b/ultramodern/include/ultramodern/ultramodern.hpp
-index 3b28af3..f8ea3f5 100644
+index 3b28af3..ea3a28b 100644
 --- a/ultramodern/include/ultramodern/ultramodern.hpp
 +++ b/ultramodern/include/ultramodern/ultramodern.hpp
 @@ -41,6 +41,7 @@ void init_thread_cleanup();
@@ -405,6 +429,21 @@ index 3b28af3..f8ea3f5 100644
  
  // Thread queues.
  constexpr PTR(PTR(OSThread)) running_queue = (PTR(PTR(OSThread)))-1;
+@@ -82,11 +83,11 @@ void send_si_message();
+ uint32_t get_speed_multiplier();
+ 
+ // Time
+-std::chrono::high_resolution_clock::time_point get_start();
+-std::chrono::high_resolution_clock::duration time_since_start();
++std::chrono::steady_clock::time_point get_start();
++std::chrono::steady_clock::duration time_since_start();
+ void measure_input_latency();
+ void sleep_milliseconds(uint32_t millis);
+-void sleep_until(const std::chrono::high_resolution_clock::time_point& time_point);
++void sleep_until(const std::chrono::steady_clock::time_point& time_point);
+ 
+ // Graphics
+ uint32_t get_target_framerate(uint32_t original);
 @@ -99,6 +100,7 @@ void init_audio();
  void set_audio_frequency(uint32_t freq);
  void queue_audio_buffer(RDRAM_ARG PTR(s16) audio_data, uint32_t byte_count);
@@ -464,10 +503,34 @@ index 3198be0..3a6afa6 100644
 +    return status;
 +}
 diff --git a/ultramodern/src/events.cpp b/ultramodern/src/events.cpp
-index 090cc42..39a11a3 100644
+index 090cc42..6287251 100644
 --- a/ultramodern/src/events.cpp
 +++ b/ultramodern/src/events.cpp
-@@ -72,6 +72,7 @@ static struct {
+@@ -3,9 +3,11 @@
+ #include <chrono>
+ #include <cinttypes>
+ #include <variant>
++#include <deque>
+ #include <unordered_map>
+ #include <utility>
+ #include <mutex>
++#include <optional>
+ #include <queue>
+ #include <cstring>
+ 
+@@ -39,7 +41,10 @@ struct DummyWorkloadAction {
+     int32_t fb_address;
+ };
+ 
+-using Action = std::variant<SpTaskAction, ScreenUpdateAction, UpdateConfigAction, DummyWorkloadAction>;
++struct FinishDisplaylistAction {
++};
++
++using Action = std::variant<SpTaskAction, ScreenUpdateAction, UpdateConfigAction, DummyWorkloadAction, FinishDisplaylistAction>;
+ 
+ struct ViState {
+     const OSViMode* mode;
+@@ -72,6 +77,7 @@ static struct {
          void update_vi() {
              ViState* next_state = get_next_state();
              const OSViMode* next_mode = next_state->mode;
@@ -475,7 +538,7 @@ index 090cc42..39a11a3 100644
              const OSViCommonRegs* common_regs = &next_mode->comRegs;
              const OSViFieldRegs* field_regs = &next_mode->fldRegs[field];
              PTR(void) framebuffer = osVirtualToPhysical(next_state->framebuffer);
-@@ -178,6 +179,7 @@ extern std::atomic_bool exited;
+@@ -178,6 +184,7 @@ extern std::atomic_bool exited;
  extern moodycamel::LightweightSemaphore graphics_shutdown_ready;
  
  void set_dummy_vi(bool odd);
@@ -483,7 +546,27 @@ index 090cc42..39a11a3 100644
  
  void vi_thread_func() {
      ultramodern::set_native_thread_name("VI Thread");
-@@ -214,23 +216,28 @@ void vi_thread_func() {
+@@ -191,19 +198,6 @@ void vi_thread_func() {
+     while (!exited) {
+         // Determine the next VI time (more accurate than adding 16ms each VI interrupt)
+         auto next = ultramodern::get_start() + (total_vis * 1000000us) / (60 * ultramodern::get_speed_multiplier());
+-        //if (next > std::chrono::high_resolution_clock::now()) {
+-        //    printf("Sleeping for %" PRIu64 " us to get from %" PRIu64 " us to %" PRIu64 " us \n",
+-        //        (next - std::chrono::high_resolution_clock::now()) / 1us,
+-        //        (std::chrono::high_resolution_clock::now() - events_context.start) / 1us,
+-        //        (next - events_context.start) / 1us);
+-        //} else {
+-        //    printf("No need to sleep\n");
+-        //}
+-        // Detect if there's more than a second to wait and wait a fixed amount instead for the next VI if so, as that usually means the system clock went back in time.
+-        if (std::chrono::floor<std::chrono::seconds>(next - std::chrono::high_resolution_clock::now()) > 1s) {
+-            // printf("Skipping the next VI wait\n");
+-            next = std::chrono::high_resolution_clock::now();
+-        }
+         ultramodern::sleep_until(next);
+         auto time_now = ultramodern::time_since_start();
+         // Calculate how many VIs have passed
+@@ -214,23 +208,28 @@ void vi_thread_func() {
          total_vis = new_total_vis;
  
          // If the game hasn't started yet, set a dummy VI mode and origin.
@@ -515,15 +598,84 @@ index 090cc42..39a11a3 100644
              remaining_retraces--;
              
              std::lock_guard lock{ events_context.message_mutex };
-@@ -394,6 +401,7 @@ void gfx_thread_func(uint8_t* rdram, moodycamel::LightweightSemaphore* thread_re
+@@ -322,6 +321,19 @@ void ultramodern::trigger_config_action() {
+     events_context.action_queue.enqueue(UpdateConfigAction{});
+ }
+ 
++void ultramodern::renderer::on_dl_rendered() {
++    events_context.action_queue.enqueue(FinishDisplaylistAction{});
++}
++
++static std::optional<PTR(u64)> reading_displaylist;
++
++void ultramodern::renderer::on_dl_read() {
++    if (reading_displaylist.has_value()) {
++        ultramodern::extensions::on_displaylist_parsed(reading_displaylist.value());
++        reading_displaylist.reset();
++    }
++}
++
+ std::atomic<ultramodern::renderer::SetupResult> renderer_setup_result = ultramodern::renderer::SetupResult::Success;
+ std::atomic<ultramodern::renderer::GraphicsApi> renderer_chosen_api = ultramodern::renderer::GraphicsApi::Auto;
+ 
+@@ -353,6 +365,15 @@ void gfx_thread_func(uint8_t* rdram, moodycamel::LightweightSemaphore* thread_re
+     // Notify the caller thread that this thread is ready.
+     thread_ready->signal();
+ 
++    std::deque<PTR(u64)> rendering_displaylists;
++    auto complete_displaylists = [&](bool wait) {
++        while (!rendering_displaylists.empty() && renderer_context->finish_dl(wait)) {
++            dp_complete();
++            ultramodern::extensions::on_displaylist_completed(rendering_displaylists.front());
++            rendering_displaylists.pop_front();
++        }
++    };
++
+     while (!exited) {
+         // Try to pull an action from the queue
+         Action action;
+@@ -369,14 +390,14 @@ void gfx_thread_func(uint8_t* rdram, moodycamel::LightweightSemaphore* thread_re
+                 PTR(u64) displaylist = task_action->task.t.data_ptr;
+                 ultramodern::extensions::on_displaylist_submitted(displaylist);
+ 
+-                [[maybe_unused]] auto renderer_start = std::chrono::high_resolution_clock::now();
++                [[maybe_unused]] auto renderer_start = std::chrono::steady_clock::now();
++                reading_displaylist = displaylist;
+                 renderer_context->send_dl(&task_action->task);
+-                [[maybe_unused]] auto renderer_end = std::chrono::high_resolution_clock::now();
++                [[maybe_unused]] auto renderer_end = std::chrono::steady_clock::now();
+ 
+-                dp_complete();
+-                // TODO hook the parsed event up to the actual parsing point when a callback is added to RT64.
+-                ultramodern::extensions::on_displaylist_parsed(displaylist);
+-                ultramodern::extensions::on_displaylist_completed(displaylist);
++                rendering_displaylists.push_back(displaylist);
++                ultramodern::renderer::on_dl_read();
++                complete_displaylists(false);
+                 // printf("Renderer ProcessDList time: %d us\n", static_cast<u32>(std::chrono::duration_cast<std::chrono::microseconds>(renderer_end - renderer_start).count()));
+             }
+             else if (const auto* screen_update_action = std::get_if<ScreenUpdateAction>(&action)) {
+@@ -387,13 +408,19 @@ void gfx_thread_func(uint8_t* rdram, moodycamel::LightweightSemaphore* thread_re
+             }
+             else if (const auto* config_action = std::get_if<UpdateConfigAction>(&action)) {
+                 (void)config_action;
++                complete_displaylists(true);
+                 auto new_config = ultramodern::renderer::get_graphics_config();
+                 if (renderer_context->update_config(old_config, new_config)) {
+                     old_config = new_config;
+                 }
              }
              else if (const auto* dummy_workload_action = std::get_if<DummyWorkloadAction>(&action)) {
++                complete_displaylists(true);
                  renderer_context->send_dummy_workload(dummy_workload_action->fb_address);
 +                pending_dummy_frames--;
++            }
++            else if (std::holds_alternative<FinishDisplaylistAction>(action)) {
++                complete_displaylists(false);
              }
          }
      }
-@@ -465,6 +473,7 @@ extern "C" void osViSetMode(RDRAM_ARG PTR(OSViMode) mode_) {
+@@ -465,6 +492,7 @@ extern "C" void osViSetMode(RDRAM_ARG PTR(OSViMode) mode_) {
      ViState* next_state = events_context.vi.get_next_state();
      next_state->mode = mode;
      next_state->control = next_state->mode->comRegs.ctrl;
@@ -532,10 +684,28 @@ index 090cc42..39a11a3 100644
  
  #define OS_VI_GAMMA_ON          0x0001
 diff --git a/ultramodern/src/input.cpp b/ultramodern/src/input.cpp
-index a170407..0146a59 100644
+index a170407..0f807bc 100644
 --- a/ultramodern/src/input.cpp
 +++ b/ultramodern/src/input.cpp
-@@ -72,7 +72,7 @@ static void __osContGetInitData(u8* pattern, OSContStatus *data) {
+@@ -11,15 +11,14 @@ void ultramodern::input::set_callbacks(const callbacks_t& callbacks) {
+     input_callbacks = callbacks;
+ }
+ 
+-static std::chrono::high_resolution_clock::time_point input_poll_time;
++static std::chrono::steady_clock::time_point input_poll_time;
+ 
+ static void update_poll_time() {
+-    input_poll_time = std::chrono::high_resolution_clock::now();
++    input_poll_time = std::chrono::steady_clock::now();
+ }
+ 
+ void ultramodern::measure_input_latency() {
+ #if 0
+-    printf("Delta: %ld micros\n", std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::high_resolution_clock::now() - input_poll_time));
+ #endif
+ }
+ 
+@@ -72,7 +71,7 @@ static void __osContGetInitData(u8* pattern, OSContStatus *data) {
              data[controller].status = device_info.connected_pak != ultramodern::input::Pak::None;
              data[controller].err_no = 0x00;
  
@@ -545,23 +715,102 @@ index a170407..0146a59 100644
          else {
              // Mark controller as not connected
 diff --git a/ultramodern/src/timer.cpp b/ultramodern/src/timer.cpp
-index 276301b..a4b690b 100644
+index 276301b..614c4bd 100644
 --- a/ultramodern/src/timer.cpp
 +++ b/ultramodern/src/timer.cpp
-@@ -129,6 +129,16 @@ void timer_thread(RDRAM_ARG1) {
+@@ -12,7 +12,8 @@
+ #endif
+ 
+ // Start time for the program
+-static std::chrono::high_resolution_clock::time_point start_time = std::chrono::high_resolution_clock::now();
++static std::chrono::steady_clock::time_point start_time = std::chrono::steady_clock::now();
++static_assert(decltype(start_time)::clock::is_steady, "The game's clocks must not follow the system time");
+ // Offset of the duration since program start used to calculate the value for osGetTime. 
+ static int64_t ostime_offset = 0;
+ // Game speed multiplier (1 means no speedup)
+@@ -44,7 +45,7 @@ struct {
+     moodycamel::BlockingConcurrentQueue<Action> action_queue{};
+ } timer_context;
+ 
+-uint64_t duration_to_ticks(std::chrono::high_resolution_clock::duration duration) {
++uint64_t duration_to_ticks(std::chrono::steady_clock::duration duration) {
+     uint64_t delta_micros = std::chrono::duration_cast<std::chrono::microseconds>(duration).count();
+     // More accurate than using a floating point timer, will only overflow after running for 12.47 years
+     // Units: (micros * (counts/millis)) / (micros/millis) = counts
+@@ -58,12 +59,12 @@ std::chrono::microseconds ticks_to_duration(uint64_t ticks) {
+     return ticks * 1000us / counter_per_ms;
+ }
+ 
+-std::chrono::high_resolution_clock::time_point ticks_to_timepoint(uint64_t ticks) {
++std::chrono::steady_clock::time_point ticks_to_timepoint(uint64_t ticks) {
+     return start_time + ticks_to_duration(ticks);
+ }
+ 
+ uint64_t time_now() {
+-    return duration_to_ticks(std::chrono::high_resolution_clock::now() - start_time);
++    return duration_to_ticks(std::chrono::steady_clock::now() - start_time);
+ }
+ 
+ void timer_thread(RDRAM_ARG1) {
+@@ -118,7 +119,7 @@ void timer_thread(RDRAM_ARG1) {
+         active_timers.erase(cur_timer_);
+ 
+         // Determine how long to wait to reach the timer's timestamp
+-        auto wait_duration = ticks_to_timepoint(cur_timer->timestamp) - std::chrono::high_resolution_clock::now();
++        auto wait_duration = ticks_to_timepoint(cur_timer->timestamp) - std::chrono::steady_clock::now();
+ 
+         // Wait for either the duration to complete or a new action to come through
+         if (wait_duration.count() >= 0 && timer_context.action_queue.wait_dequeue_timed(cur_action, wait_duration)) {
+@@ -129,6 +130,16 @@ void timer_thread(RDRAM_ARG1) {
              process_timer_action(cur_action);
          }
          else {
 +            const auto target = ticks_to_timepoint(cur_timer->timestamp);
-+            const auto remaining = target - std::chrono::high_resolution_clock::now();
++            const auto remaining = target - std::chrono::steady_clock::now();
 +            if (remaining > std::chrono::milliseconds(2)) {
 +                active_timers.insert(cur_timer_);
 +                continue;
 +            }
-+            while (std::chrono::high_resolution_clock::now() < target) {
++            while (std::chrono::steady_clock::now() < target) {
 +                std::this_thread::yield();
 +            }
 +
              // Waiting for the timer completed, so send the timer's message to its message queue
              ultramodern::enqueue_external_message(cur_timer->mq, cur_timer->msg, false, true);
              // If the timer has a specified interval then reload it with that value
+@@ -149,12 +160,12 @@ uint32_t ultramodern::get_speed_multiplier() {
+     return speed_multiplier;
+ }
+ 
+-std::chrono::high_resolution_clock::time_point ultramodern::get_start() {
++std::chrono::steady_clock::time_point ultramodern::get_start() {
+     return start_time;
+ }
+ 
+-std::chrono::high_resolution_clock::duration ultramodern::time_since_start() {
+-    return std::chrono::high_resolution_clock::now() - start_time;
++std::chrono::steady_clock::duration ultramodern::time_since_start() {
++    return std::chrono::steady_clock::now() - start_time;
+ }
+ 
+ extern "C" u32 osGetCount() {
+@@ -212,8 +223,8 @@ void ultramodern::sleep_milliseconds(uint32_t millis) {
+     Sleep(millis);
+ }
+ 
+-void ultramodern::sleep_until(const std::chrono::high_resolution_clock::time_point& time_point) {
+-    auto time_now = std::chrono::high_resolution_clock::now();
++void ultramodern::sleep_until(const std::chrono::steady_clock::time_point& time_point) {
++    auto time_now = std::chrono::steady_clock::now();
+     if (time_point > time_now) {
+         long long delta_ms = std::chrono::ceil<std::chrono::milliseconds>(time_point - time_now).count();
+         // printf("Sleeping %lld %d ms\n", delta_ms, (uint32_t)delta_ms);
+@@ -227,7 +238,7 @@ void ultramodern::sleep_milliseconds(uint32_t millis) {
+     std::this_thread::sleep_for(std::chrono::milliseconds{millis});
+ }
+ 
+-void ultramodern::sleep_until(const std::chrono::high_resolution_clock::time_point& time_point) {
++void ultramodern::sleep_until(const std::chrono::steady_clock::time_point& time_point) {
+     std::this_thread::sleep_until(time_point);
+ }
+ 

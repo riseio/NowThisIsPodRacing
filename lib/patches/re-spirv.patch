@@ -1,28 +1,173 @@
 diff --git a/re-spirv.cpp b/re-spirv.cpp
-index 26f70e5..8e3728b 100644
+index 1734593..591c250 100644
 --- a/re-spirv.cpp
 +++ b/re-spirv.cpp
-@@ -509,6 +509,7 @@ namespace respv {
+@@ -783,6 +783,8 @@ namespace respv {
          decorations.clear();
          phis.clear();
+         loopHeaders.clear();
++        loopHeaderLabels.clear();
++        loopOperandInstructions.clear();
          listNodes.clear();
-+        defaultSwitchOpConstantInt = UINT32_MAX;
+         defaultSwitchOpConstantInt = UINT32_MAX;
      }
+@@ -1839,20 +1841,20 @@ namespace respv {
+         // Greatly decreases the costs of adding nodes to the linked list.
+         listNodes.reserve(instructions.size() * 2);
  
-     uint32_t Shader::addToList(uint32_t pInstructionIndex, uint32_t pListIndex) {
-@@ -853,7 +854,7 @@ namespace respv {
-     }
+-        thread_local std::vector<uint32_t> loopMergeBlockStack;
+-        thread_local std::vector<uint32_t> loopMergeInstructionStack;
+         thread_local std::vector<bool> preOrderVisitedBlocks;
+         thread_local std::vector<bool> postOrderVisitedBlocks;
+-        loopMergeBlockStack.clear();
+-        loopMergeInstructionStack.clear();
+         preOrderVisitedBlocks.clear();
+         postOrderVisitedBlocks.clear();
  
-     bool Shader::empty() const {
--        return false;
-+        return instructions.empty();
-     }
++        loopHeaderLabels.resize(instructions.size(), false);
++        for (const LoopHeader &loopHeader : loopHeaders) {
++            loopHeaderLabels[loopHeader.blockInstructionIndex] = true;
++        }
++
+         bool foundOpSwitch = false;
+         const uint32_t *dataWords = reinterpret_cast<const uint32_t *>(pData);
+         const size_t dataWordCount = pSize / sizeof(uint32_t);
+-        uint32_t currentBlockId = 0;
+-        uint32_t currentLoopHeaderIndex = 0;
++        uint32_t currentLabelIndex = 0;
+         for (uint32_t i = 0; i < uint32_t(instructions.size()); i++) {
+             uint32_t wordIndex = instructions[i].wordIndex;
+             SpvOp opCode = SpvOp(dataWords[wordIndex] & 0xFFFFU);
+@@ -1940,24 +1942,17 @@ namespace respv {
+                         return false;
+                     }
  
-     // Optimizer
-@@ -1697,4 +1698,4 @@ namespace respv {
+-                    // Make sure this label not pointing back to the loop header while on a loop merge.
+-                    if (!loopMergeBlockStack.empty() && (labelId == loopMergeBlockStack.back())) {
++                    uint32_t labelIndex = results[labelId].instructionIndex;
++                    if (isLoopBackEdge(i, labelIndex)) {
+                         continue;
+                     }
  
+-                    uint32_t labelIndex = results[labelId].instructionIndex;
+                     instructionAdjacentListIndices[i] = addToList(labelIndex, instructionAdjacentListIndices[i], listNodes);
+                 }
+             }
+ 
+             // Parse parented blocks of OpPhi to indicate the dependency.
+             if (opCode == SpvOpPhi) {
+-                uint32_t continueLabelId = UINT32_MAX;
+-                if (!loopMergeInstructionStack.empty()) {
+-                    uint32_t loopMergeWordIndex = instructions[loopMergeInstructionStack.back()].wordIndex;
+-                    continueLabelId = dataWords[loopMergeWordIndex + 2];
+-                }
+-
+                 for (uint32_t j = 3; j < wordCount; j += 2) {
+                     uint32_t labelId = dataWords[wordIndex + j + 1];
+                     if (labelId >= results.size()) {
+@@ -1970,11 +1965,6 @@ namespace respv {
+                         return false;
+                     }
+                     
+-                    // Make sure this label doesn't come from the loop continue.
+-                    if (labelId == continueLabelId) {
+-                        continue;
+-                    }
+-
+                     uint32_t operandId = dataWords[wordIndex + j];
+                     if (operandId >= results.size()) {
+                         fprintf(stderr, "SPIR-V Parsing error. Invalid Operand ID: %u.\n", operandId);
+@@ -1988,6 +1978,12 @@ namespace respv {
+ 
+                     uint32_t labelIndex = results[labelId].instructionIndex;
+                     uint32_t resultIndex = results[operandId].instructionIndex;
++
++                    if (isLoopBackEdge(labelIndex, currentLabelIndex)) {
++                        loopOperandInstructions.emplace_back(resultIndex);
++                        continue;
++                    }
++
+                     instructionAdjacentListIndices[labelIndex] = addToList(i, instructionAdjacentListIndices[labelIndex], listNodes);
+                     instructionAdjacentListIndices[resultIndex] = addToList(i, instructionAdjacentListIndices[resultIndex], listNodes);
+                 }
+@@ -2018,24 +2014,8 @@ namespace respv {
+             else if (opCode == SpvOpSwitch) {
+                 foundOpSwitch = true;
+             }
+-            // If a loop merge stack is active, pop it if it corresponds to the merge block.
+             else if (opCode == SpvOpLabel) {
+-                currentBlockId = dataWords[wordIndex + 1];
+-
+-                if ((currentLoopHeaderIndex < loopHeaders.size()) && (i == loopHeaders[currentLoopHeaderIndex].blockInstructionIndex)) {
+-                    loopMergeBlockStack.emplace_back(currentBlockId);
+-                    loopMergeInstructionStack.emplace_back(loopHeaders[currentLoopHeaderIndex].instructionIndex);
+-                    currentLoopHeaderIndex++;
+-                }
+-
+-                if (!loopMergeBlockStack.empty() && !loopMergeInstructionStack.empty()) {
+-                    uint32_t loopMergeWordIndex = instructions[loopMergeInstructionStack.back()].wordIndex;
+-                    uint32_t mergeBlockId = dataWords[loopMergeWordIndex + 1];
+-                    if (currentBlockId == mergeBlockId) {
+-                        loopMergeBlockStack.pop_back();
+-                        loopMergeInstructionStack.pop_back();
+-                    }
+-                }
++                currentLabelIndex = i;
+             }
+         }
+         
+@@ -2138,6 +2118,10 @@ namespace respv {
+             }
+         }
+ 
++        for (uint32_t i : loopOperandInstructions) {
++            instructionOutDegrees[i]++;
++        }
++
+         // Sort degrees doesn't need to be cleared as its contents will be copied over.
+         thread_local std::vector<uint32_t> sortDegrees;
+         thread_local std::vector<uint32_t> instructionStack;
+@@ -2260,6 +2244,10 @@ namespace respv {
          return true;
      }
--};
-\ No newline at end of file
-+};
+ 
++    bool Shader::isLoopBackEdge(uint32_t pInstructionIndex, uint32_t pLabelInstructionIndex) const {
++        return loopHeaderLabels[pLabelInstructionIndex] && (pLabelInstructionIndex <= pInstructionIndex);
++    }
++
+     bool Shader::empty() const {
+         return inlinedSpirvWords.empty() && ((extSpirvWords == nullptr) || (extSpirvWordCount == 0));
+     }
+@@ -2755,7 +2743,10 @@ namespace respv {
+                     if (SpvHasLabels(opCode, labelWordStart, labelWordCount, labelWordStride, false)) {
+                         for (uint32_t j = 0; (j < labelWordCount) && ((labelWordStart + j * labelWordStride) < wordCount); j++) {
+                             uint32_t terminatorLabelId = optimizedWords[wordIndex + labelWordStart + j * labelWordStride];
+-                            labelStack.emplace_back(terminatorLabelId);
++
++                            if (!rContext.shader.isLoopBackEdge(i, rContext.shader.results[terminatorLabelId].instructionIndex)) {
++                                labelStack.emplace_back(terminatorLabelId);
++                            }
+                         }
+                     }
+ 
+diff --git a/re-spirv.h b/re-spirv.h
+index a9043e9..5d61178 100644
+--- a/re-spirv.h
++++ b/re-spirv.h
+@@ -185,6 +185,8 @@ namespace respv {
+         std::vector<Decoration> decorations;
+         std::vector<Phi> phis;
+         std::vector<LoopHeader> loopHeaders;
++        std::vector<bool> loopHeaderLabels;
++        std::vector<uint32_t> loopOperandInstructions;
+         std::vector<ListNode> listNodes;
+         uint32_t defaultSwitchOpConstantInt = UINT32_MAX;
+ 
+@@ -200,6 +202,7 @@ namespace respv {
+         bool parse(const void *pData, size_t pSize, bool pInlineFunctions);
+         bool process(const void *pData, size_t pSize);
+         bool sort(const void *pData, size_t pSize);
++        bool isLoopBackEdge(uint32_t pInstructionIndex, uint32_t pLabelInstructionIndex) const;
+         bool empty() const;
+     };
+ 

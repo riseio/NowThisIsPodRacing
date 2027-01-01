@@ -1,5 +1,6 @@
 #include "recomp.h"
 #include "game_options.h"
+#include "deck_paddles.h"
 #include "librecomp/helpers.hpp"
 #include "librecomp/addresses.hpp"
 #include "recompui/recompui.h"
@@ -45,6 +46,14 @@ int prompt_device_event(void*,SDL_Event* event) {
 bool steam_deck() {
     static const bool deck=[]{const char *value=std::getenv("SteamDeck");return value && std::strcmp(value,"1")==0;}();
     return deck;
+}
+SDL_JoystickID deck_pad_without_paddles() {
+    for(int i=0;i<SDL_NumJoysticks();++i) {
+        const SDL_JoystickID id=SDL_JoystickGetDeviceInstanceID(i);
+        SDL_GameController *pad=SDL_GameControllerFromInstanceID(id);
+        if(pad && SDL_GameControllerGetVendor(pad)==0x28DE && !SDL_GameControllerHasButton(pad,SDL_CONTROLLER_BUTTON_PADDLE1)) return id;
+    }
+    return -1;
 }
 std::string input_label(const recompinput::InputField& field,SDL_GameControllerType family,bool deck=false) {
     using namespace recompinput;
@@ -142,6 +151,41 @@ std::string direction_label(int profile,SDL_GameControllerType family,bool deck)
         if(!consumed[d][b]) append(input_label(fields[d][b],family,deck));
     return result;
 }
+}
+
+void racer::deck_paddles::update() {
+    using clock=std::chrono::steady_clock;
+    static Reader reader;
+    static SDL_JoystickID pad=-1;
+    static clock::time_point next_search{};
+    if(!steam_deck()) return;
+    const auto send=[](unsigned paddle,bool down) {
+        const auto button=SDL_GameControllerButton(SDL_CONTROLLER_BUTTON_PADDLE1+paddle);
+        recompinput::set_host_button(pad,button,down);
+        SDL_Event event{};
+        event.type=down?SDL_CONTROLLERBUTTONDOWN:SDL_CONTROLLERBUTTONUP;
+        event.cbutton.timestamp=SDL_GetTicks();
+        event.cbutton.which=pad;
+        event.cbutton.button=Uint8(button);
+        event.cbutton.state=down?SDL_PRESSED:SDL_RELEASED;
+        SDL_PushEvent(&event);
+    };
+    if(pad>=0 && !SDL_GameControllerFromInstanceID(pad)) {reader.release(send);reader.close();pad=-1;}
+    if(!reader.is_open()) {
+        const auto now=clock::now();
+        if(now<next_search) return;
+        next_search=now+std::chrono::seconds(2);
+        pad=deck_pad_without_paddles();
+        if(pad<0) return;
+        const bool opened=reader.open();
+        if(!opened) return;
+    }
+    if(!SDL_GetKeyboardFocus()) {
+        reader.release(send);
+        reader.poll([](unsigned,bool){});
+        return;
+    }
+    reader.poll(send);
 }
 
 void racer_initialize_prompt_bindings() {

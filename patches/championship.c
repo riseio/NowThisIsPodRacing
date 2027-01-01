@@ -165,7 +165,7 @@ static void preset(int circuit) {
     rounds=0;
     for(unsigned int i=0;i<7;++i) {
         int source=racer_circuit_course_ids[circuit][i];if(source<0 || source>=25)break;
-        schedule[rounds++]=(RacerSeasonCourse){source,3,0,RACER_TRACK_TIME_NOON};
+        schedule[rounds++]=(RacerSeasonCourse){source,3,0,RACER_TRACK_TIME_RANDOM};
     }
 }
 int racer_championship_owns_screen(void) {
@@ -233,7 +233,7 @@ int racer_championship_course(unsigned char *hang,int entering) {
         if(accept) {
             if((unsigned int)cursor<rounds) {edit_round=cursor;go(PAGE_ROUND);}
             else if((unsigned int)cursor==rounds && rounds<32) {
-                event_kind=5;edit_round=rounds;schedule[rounds++]=(RacerSeasonCourse){0,3,0,RACER_TRACK_TIME_NOON};go(PAGE_ROUND);
+                event_kind=5;edit_round=rounds;schedule[rounds++]=(RacerSeasonCourse){0,3,0,RACER_TRACK_TIME_RANDOM};go(PAGE_ROUND);
             } else if((unsigned int)cursor==rounds+1) go(PAGE_SETUP);
         }
         if(back) go(PAGE_SETUP);

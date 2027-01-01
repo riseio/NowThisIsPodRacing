@@ -24,9 +24,17 @@
     {"name": "func_800352E4", "as": "racer_native_restore_matrices", "sha256": "d325c9237a304ff1148eb1e6801c0de147eec0917d513c8a9a122bdf692c0144"},
     {"name": "func_80034E20", "as": "racer_native_load_parent_matrices", "sha256": "ad6e02bf0d43bf91becb1c4616807db23683fb2701ab22bdf01b68ff4fad733f"},
     {"name": "racer_release_model_references", "as": "racer_native_release_model_references", "sha256": "956100f9cb1045d55e579558b28ab4dba67a400f2706b05ad04cc20cfe427b7a"},
+    {"name": "func_80038294", "sha256": "20bba8aa77c8543585431dcc6cc179084fe32195e6f7aab4f6c05bbe0b1721d9", "edits": [{"at": "0x800382CC", "hook": "racer_model_distance"}]},
     {"name": "racer_draw_node", "sha256": "73c6efe603c0f77c128f85f64cd81ac31d733837afb772bd0c78987608e01b47", "edits": [{"at": "0x800383F4", "hook": "racer_draw_node_begin", "exit": "0x800387D8"}, {"at": "0x800387C8", "call": "racer_draw_mesh"}, {"at": "0x800387D0", "call": "racer_draw_node_end"}]},
     {"name": "racer_emit_projection", "as": "racer_native_emit_projection", "sha256": "5752d384dcfa049aebee830b30f6ede18548ba49ea1e3865e28e8865dcafdd43"},
-    {"name": "func_80011888", "sha256": "174ea552764aac7c85a23d3d147d7a0050aadaa3943604abd969fe47c790ce96", "edits": [{"at": "0x800118A8", "call": "racer_draw_suns"}]},
+    {"name": "func_80011888", "sha256": "174ea552764aac7c85a23d3d147d7a0050aadaa3943604abd969fe47c790ce96", "edits": [{"at": "0x800118A8", "call": "racer_draw_suns"}, {"at": "0x800118B0", "call": "racer_draw_lamps"}, {"at": "0x800118C0", "call": "racer_draw_light_streaks"}, {"at": "0x800118DC", "call": "racer_draw_world_labels"}]},
+    {"name": "func_8000EBE8", "sha256": "23c0f9ea3b8e3a3c0533ef190c895db67bed60088465f5f16c0f7da6bf0d23f7", "edits": [{"at": "0x8000EC84", "hook": "racer_light_view_area"}, {"at": "0x8000EE54", "hook": "racer_light_view_limits"}]},
+    {"name": "func_800105DC", "sha256": "949e5ed1bb5f82f71429bffb79d9e2b0a3dc070458056d1da15acf8c173830d8", "edits": [{"at": "0x80010744", "hook": "racer_lamp_limits"}, {"at": "0x8001087C", "hook": "racer_lamp_strength"}]},
+    {"name": "func_80010EA0", "sha256": "e3ac95af879b26e4551aa1373a81044bbb442be532e98f9dee885689b9d20aad", "edits": [{"at": "0x80011230", "to": "0x80011238", "hook": "racer_streak_place"}]},
+    {"name": "func_80010080", "sha256": "fb2b49548add20a0c9589683d5b50734edb27ec74b85f0a54df7b4137e589ef5", "edits": [{"at": "0x80010224", "hook": "racer_label_left_limit"}, {"at": "0x80010294", "hook": "racer_label_right_limit"}]},
+    {"name": "func_800305E8", "as": "racer_native_load_model", "sha256": "84f6ee3b0432910dc8ec0ec80742031d73596876d5c1df469b3c1050a914557e", "edits": [{"at": "0x80030698", "call": "racer_load_model_relocations"}]},
+    {"name": "func_80039B70", "sha256": "af7ab6ff6ad2181e66490d5e8fb4429a20d0baf3d3c8d401426bc1e764e4ff87", "edits": [{"at": "0x80039CA4", "call": "racer_clear_framebuffer"}]},
+    {"name": "func_80085D44", "sha256": "3cfee6738ee51e575bcbfe03c72c63dee48518b7ed32ec21c68c85eaf889f51f", "edits": [{"at": "0x80085DC8", "call": "racer_draw_color_histogram"}, {"at": "0x80085DE4", "call": "racer_measure_sun_visibility"}]},
     {"name": "func_80060668", "as": "racer_native_ai_level", "sha256": "6f16a7af1f2e3fc8a1373097d3314dace8523225dfbee4e60db5839762374378"},
     {"name": "func_8006DB1C", "sha256": "6f35a059d405396af33c559c806191bdaae34637ebb918190fa037d4663a5f7e", "edits": [{"at": "0x8006DBAC", "call": "racer_ai_field_pace"}, {"at": "0x8006DBB4", "hook": "racer_ai_preset_pace", "exit": "0x8006DF58"}, {"at": "0x8006DE14", "hook": "racer_ai_rank_pace"}]},
     {"name": "func_8003EA84", "as": "racer_native_queue_text", "sha256": "48064639e476a7aa58b1d19412716fcb7830217742b868e485ad5929aefdf57d"},
@@ -43,6 +51,7 @@
     {"name": "func_80054048", "as": "racer_native_finish_voice", "sha256": "53b9e18e29ef879991e1a6652c4cc2711f785156a2e0c242ade18e5ca8dc034c", "edits": [{"at": "0x80054070", "hook": "racer_announce_begin", "exit": "0x80054378"}, {"at": "0x800544A0", "hook": "racer_announce_end", "exit": "0x800547C0"}]},
     {"name": "func_8005B764", "as": "racer_native_pause_pressed", "sha256": "8baffeaf861f3f2337de7d491f9a10929277a1cb9353103667617a7e5239f71d"},
     {"name": "racer_present_frame", "as": "racer_native_present_frame", "sha256": "314473f9ff436b5a62073e9f73fbcd3a0974204217b5f14b6154c5b46dbda314"},
+    {"name": "func_8002E034", "sha256": "6e76f20cb6affb509fd2aab184c1fb17de7b76f1d55b36cad6e5151b5dd77ce1", "edits": [{"at": "0x8002E044", "call": "racer_finish_list"}]},
     {"name": "racer_submit_graphics", "as": "racer_native_submit_graphics", "sha256": "7120d230e1ca397277e1fa87c9eef2846f87ef570cdff26c01bb522961785fc9", "edits": [{"at": "0x8002E568", "call": "racer_wait_for_audio"}, {"at": "0x8002E5A4", "call": "racer_load_graphics_task"}]},
     {"name": "racer_draw_text_queue", "as": "racer_native_draw_text_queue", "sha256": "42f45e38af14d456b5ea1bbed14df6e754cda744645fdf4b8422e41c09367cd4", "edits": [{"at": "0x8003E8D8", "call": "racer_draw_queued_text"}]},
     {"name": "func_8003E920", "as": "racer_native_draw_overlay_text", "sha256": "c97f0af85c21d49825561f2657eb31ad842116a7d517af27c087c69d55e97827", "edits": [{"at": "0x8003E988", "call": "racer_draw_overlay_text"}]},
@@ -56,6 +65,8 @@
     {"name": "func_80021F84", "sha256": "ee29d104a3fd827259f5b97c42c73ca8fb1b282e51a07f7a46907af991426b41", "edits": [{"at": "0x800226E4", "to": "0x80022708"}]},
     {"name": "func_8004CA50", "as": "racer_native_crew_pose", "sha256": "bda4ae0a0ccc61f959c90a664013bae88a184c37456227f880d96f55c74bbda9", "edits": [{"at": "0x8004CA80", "asm": ["move $s0, $zero", "b .L8004D2B0_racer_native_crew_pose", "addiu $s2, $sp, 0x70"]}, {"at": "0x8004D2C0", "asm": ["addiu $t8, $zero, 1"]}, {"at": "0x8004D3B4", "asm": ["b .L8004DBEC_racer_native_crew_pose", "nop"]}]},
     {"name": "func_8005337C", "as": "racer_native_start_race", "sha256": "d48c53a10a026654b66507454df019cf1e441ff20d85a04a7b85a792351ddcd0", "edits": [{"at": "0x80053398", "asm": ["b .L800538A4_racer_native_start_race", "nop"]}, {"at": "0x800533A0", "asm": ["b .L800538A4_racer_native_start_race", "nop"]}]},
-    {"name": "func_80076180", "sha256": "52ed7b35a0fe843b11760bab2d414efdae6e87d8dcfc0dcd1afcc691c6f1583d", "edits": [{"at": "0x800762D8", "hook": "racer_exhaust_pose"}]}
+    {"name": "func_80076180", "sha256": "52ed7b35a0fe843b11760bab2d414efdae6e87d8dcfc0dcd1afcc691c6f1583d", "edits": [{"at": "0x800762D8", "hook": "racer_exhaust_pose"}]},
+    {"name": "func_80079824", "sha256": "728655642020a69fc25673de3dc819d006f632b368cc53697c765328e12d2f35", "edits": [{"at": "0x80079BD8", "hook": "racer_flap_pose"}]},
+    {"name": "func_80087198", "sha256": "e736c7851ef967b4d05c185421628f48c07ebedec7305479b686866e8a0c043c", "edits": [{"at": "0x80087518", "call": "racer_visibility_view_fog"}, {"at": "0x8008754C", "call": "racer_visibility_view_fog"}]}
   ]
 }

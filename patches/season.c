@@ -22,7 +22,7 @@ int racer_season_validate(const RacerSeason *s) {
     if(s->race_token<s->next_round+(s->state==RACER_SEASON_RACING)) return 0;
     for(unsigned int i=0;i<32;++i) {
         const RacerSeasonCourse *c=&s->schedule[i];
-        if(i<s->rounds) {if(c->source>=25 || c->laps<1 || c->laps>5 || c->mirror>1 || c->time_of_day>RACER_TRACK_TIME_REAL) return 0;}
+        if(i<s->rounds) {if(c->source>=25 || c->laps<1 || c->laps>5 || c->mirror>1 || c->time_of_day>RACER_TRACK_TIME_RANDOM) return 0;}
         else if(c->source || c->laps || c->mirror || c->time_of_day) return 0;
     }
     for(unsigned int i=0;i<s->entrants;++i) {
